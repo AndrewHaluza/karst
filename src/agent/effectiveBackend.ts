@@ -105,6 +105,31 @@ export function ticketBackendUnusableReason(core: string, value: TicketBackend, 
   return `ticket backend ${value} not usable for ${core}: ${why}`;
 }
 
+/** The backend ONE launch or host step actually uses, and why it did not use the ticket override. */
+export interface EffectiveTicketBackend {
+  readonly backend: AgentBackend;
+  /** The full refusal text when the override is unusable; the launch then runs prompted on the host (arch:AC-31). */
+  readonly problem: string | null;
+}
+
+/**
+ * The backend ONE launch or host step actually uses (T1417): the ticket override
+ * when the session core can use it, else the project entry of the core, else
+ * `host`. An override the core cannot use (the core changed later, or the remote
+ * left `karst.yml`) fails closed to `host` with the full reason — an `ssh:` value
+ * is never silently ignored (arch:AC-31).
+ */
+export function effectiveTicketBackend(
+  core: string,
+  project: AgentBackend | undefined,
+  override: TicketBackend | null | undefined,
+  remotes: Readonly<Record<string, RemoteDef>> | undefined,
+): EffectiveTicketBackend {
+  const problem = override === null || override === undefined ? null : ticketBackendProblem(core, override, remotes);
+  if (problem !== null) return { backend: 'host', problem };
+  return { backend: ticketBackendSetting(project, override) ?? 'host', problem: null };
+}
+
 /**
  * `null` when the ticket backend is usable, else the full refusal text. Callers
  * that only need "usable or the reason to show" use this one function, so the

@@ -280,3 +280,23 @@ describe('wantsSbxBackend', () => {
     expect(wantsSbxBackend({ claude: 'sbx' } as never, 'claude', 'host')).toBe(false);
   });
 });
+
+describe('a ticket-only override (T1417)', () => {
+  const devbox = { host: 'vm', user: 'karst', mode: 'direct' as const, remoteDir: '/srv/karst' };
+
+  it('a ticket-only sbx override turns the launch into a sandbox launch', () => {
+    expect(wantsSandboxBackend(undefined, 'claude', 'sbx')).toBe(true);
+    expect(wantsSbxBackend(undefined, 'claude', 'sbx')).toBe(true);
+  });
+
+  it('a removed ssh:<x> override asks for no sandbox: the launch fails closed to the host', () => {
+    expect(wantsSandboxBackend(undefined, 'claude', 'ssh:x', {})).toBe(false);
+    expect(wantsSbxBackend(undefined, 'claude', 'ssh:x', {})).toBe(false);
+    expect(wantsSandboxBackend({ claude: 'sbx' }, 'claude', 'ssh:x', {})).toBe(false);
+  });
+
+  it('a declared ssh override is a sandbox launch but not sbx', () => {
+    expect(wantsSandboxBackend(undefined, 'claude', 'ssh:devbox', { devbox })).toBe(true);
+    expect(wantsSbxBackend(undefined, 'claude', 'ssh:devbox', { devbox })).toBe(false);
+  });
+});

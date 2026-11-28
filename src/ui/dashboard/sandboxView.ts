@@ -1,5 +1,6 @@
-import type { AgentBackend } from '../../manifest/types.js';
-import { isSshBackend, type TicketBackend } from '../../agent/backendChoices.js';
+import type { AgentBackend, RemoteDef } from '../../manifest/types.js';
+import { isSshBackend, sshAllowed, type TicketBackend } from '../../agent/backendChoices.js';
+import { ticketBackendUsable } from '../../agent/effectiveBackend.js';
 import { DOCKER_CORES, SBX_CORES } from '../../agent/sandboxCores.js';
 import type { TicketPlacement } from '../../store/placement.js';
 
@@ -26,6 +27,8 @@ export interface DashboardSandboxView {
 export interface SandboxViewInput {
   readonly project?: AgentBackend | 'ssh' | undefined;
   readonly ticketOverride: TicketBackend | null | undefined;
+  /** The manifest's `remotes`: a per-ticket `ssh:<remote>` override is usable only for a declared remote (T1417). */
+  readonly remotes?: Readonly<Record<string, RemoteDef>>;
   readonly core: string;
   /** The last refused sync was a host rewrite (rebase/amend). */
   readonly rewritten?: boolean;
@@ -82,12 +85,23 @@ export function buildSandboxView(input: SandboxViewInput): DashboardSandboxView 
     };
   }
 
-  const { project } = input;
+  // A usable ticket override substitutes the project entry (T1417): the select can pick any backend
+  // the core can use. An unusable override (a removed remote, a core that cannot ssh) keeps the
+  // project decision, matching the launch's fail-closed host run.
+  const override = input.ticketOverride;
+  const project = override === null || override === undefined || override === 'host' || !ticketBackendUsable(input.core, override, input.remotes).ok
+    ? input.project
+    : override;
   if (project === undefined || project === 'host') return onHost(false);
   // An opted-out ticket may still hold a sandbox from before, so its actions stay.
   if (input.ticketOverride === 'host') return onHost(true, 'ticket opted out of the sandbox backend');
-  // No ssh runner exists yet (T1387): a config `ssh:<name>` (or a placement kind `ssh`) never falls back to a sandbox.
-  if (project === 'ssh' || isSshBackend(project)) return onHost(false, 'ssh backend has no runner yet');
+  // A bare `ssh` kind names no remote (only a recorded placement carries one); a config
+  // `ssh:<remote>` is a real placement since D555.
+  if (project === 'ssh') return onHost(false, 'ssh backend names no remote');
+  if (isSshBackend(project)) {
+    if (!sshAllowed(core)) return onHost(false, `${core === '' ? 'no core' : core}: ssh backend unsupported`);
+    return { backend: 'ssh', core, workspace: 'clone', network: 'ssh remote (commit only)', actions: true, carry: input.rewritten === true, shell };
+  }
   const cores: readonly string[] = project === 'sbx' ? SBX_CORES : DOCKER_CORES;
   if (!cores.includes(core)) return onHost(false, `${core}: ${project} backend unsupported`);
   return { backend: project, core, workspace: 'clone', network: NETWORK[project], actions: true, carry: input.rewritten === true, shell };

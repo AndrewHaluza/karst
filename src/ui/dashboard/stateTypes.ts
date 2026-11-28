@@ -4,7 +4,7 @@ import type { DeliverFacts } from '../../model/inside/deliver.js';
 import type { ServerView, WorktreeView } from '../../store/dashboard.js';
 import type { SharedServerView } from '../../store/sharedServers.js';
 import type { AgentBackends } from '../../agent/backendChoices.js';
-import type { AgentProvider, PresetCapability, Severity as StallSeverity } from '../../manifest/types.js';
+import type { AgentProvider, PresetCapability, RemoteDef, Severity as StallSeverity } from '../../manifest/types.js';
 import type { DashboardSandboxView } from './sandboxView.js';
 import type { BaselineReviewRow } from './baselineRows.js';
 import type { StoredArtifactsView } from './storedArtifacts.js';
@@ -126,6 +126,8 @@ export interface DashboardAgentContext {
   modelCatalog?: ModelCatalog;
   /** The manifest's `agentBackends`; the Sandbox card shows only for a ticket whose session core uses a sandbox. */
   agentBackends?: AgentBackends;
+  /** The manifest's `remotes`: a per-ticket `ssh:<remote>` override is usable only for a declared remote (T1417). */
+  remotes?: Readonly<Record<string, RemoteDef>>;
   /** The manifest's `agentSandbox` opt-in; picks the host strip's core-native vs prompted badge. */
   agentSandbox?: boolean;
   /** True while the ticket's last refused sandbox sync was a host rewrite (offers "Carry sandbox commits"). */

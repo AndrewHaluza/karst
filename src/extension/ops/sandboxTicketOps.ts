@@ -1,6 +1,9 @@
 import { join } from 'node:path';
 import type { Manifest } from '../../manifest/types.js';
-import { backendForCore, parseSshBackend, selectedSandboxBackends, type AgentBackends } from '../../agent/backendChoices.js';
+import { backendForCore, isSshBackend, parseSshBackend, selectedSandboxBackends, sshAllowed, type AgentBackends, type TicketBackend } from '../../agent/backendChoices.js';
+import { ticketBackendSetting } from '../../agent/effectiveBackend.js';
+import { sshSandboxName } from '../../agent/ssh/sshNames.js';
+import type { SshCore } from '../../agent/sandboxCores.js';
 import type { Store } from '../../store/db.js';
 import { bridgePaths, type BridgePaths } from '../../agent/bridge/bridgeDir.js';
 import { isDockerCore } from '../../agent/docker/dockerImage.js';
@@ -41,7 +44,8 @@ import type { EnsureSyncResult } from './sandboxSyncOps.js';
 import { ticketHostGate } from './sandboxHostGate.js';
 import { hasRunningHostPlacedServices, hasRunningHostServices, resetHostServices } from './hostUserUat.js';
 import { blockedSshRunner, sshPlacementTarget } from './sshPlacementOps.js';
-import { sshDockerKillContextFor, sshRunnerFor, type SshRunnerDeps } from './sshRunnerFor.js';
+import { SSH_DEPS_MISSING, sshDockerKillContextFor, sshRunnerFor, type SshRunnerDeps } from './sshRunnerFor.js';
+import { effectiveSelectedBackends, mergeSelectedBackends } from './effectiveBackends.js';
 import { hasRunningSandboxService } from './sshTunnelReattach.js';
 
 /**
@@ -53,6 +57,16 @@ import { hasRunningSandboxService } from './sshTunnelReattach.js';
  */
 export interface TicketSandboxDeps {
   readonly backends: () => AgentBackends | undefined;
+  /**
+   * The ticket's own backend (`tickets.agent_backend`, T1417). With no recorded placement it is
+   * the per-ticket fallback before the project entry of the core.
+   */
+  readonly ticketOverride?: (ticketId: number) => TicketBackend | null | undefined;
+  /**
+   * The GLOBAL selection (project plus every open ticket's override, `effectiveSelectedBackends`).
+   * Absent = the project map alone (legacy / tests).
+   */
+  readonly selectedBackends?: () => readonly ('sbx' | 'docker' | 'ssh')[];
   /** The sandbox name hash input launch used: the manifest file, else the ticket worktree path (N10). */
   readonly projectRoot: (ticketId: number) => string;
   /** The ticket's session core (`tickets.session_provider`), or null. */
@@ -115,7 +129,12 @@ export function ticketSandboxRunner(deps: TicketSandboxDeps, ticketId: number, c
   if (placement?.backend === 'ssh') return sshTicketSandbox(deps, ticketId, placement);
   const core = coreOverride === undefined ? (placement?.core ?? deps.coreOf(ticketId)) : coreOverride;
   if (core === null) return undefined;
-  const backend = placement ? placement.backend : backendForCore(deps.backends(), core);
+  // A ticket override picks the backend of THIS ticket when the launch has recorded no placement
+  // yet (T1417); a recorded placement always wins (@arch:AC-32, D826).
+  const backend = placement ? placement.backend : (ticketBackendSetting(backendForCore(deps.backends(), core), deps.ticketOverride?.(ticketId)) ?? 'host');
+  // A ticket-only ssh backend has no placement yet: keep the launch's derived name and route the
+  // host step to that remote; a remote/install id that is not available refuses, never a host step.
+  if (isSshBackend(backend)) return sshOverrideTicketSandbox(deps, ticketId, core, backend);
   const bridge = deps.bridgeOf?.(ticketId);
   const projectRoot = deps.projectRoot(ticketId);
   if (backend === 'sbx' && (SBX_CORES as readonly string[]).includes(core)) {
@@ -165,7 +184,9 @@ export async function resolveTicketSandbox(deps: TicketSandboxDeps, ticketId: nu
       deps.debug?.(`[sandbox] ticket ${ticketId}: listing failed (${listingError}); using the session provider`);
       return [] as readonly ProjectSandbox[];
     });
-    const sshTarget = sshPlacementTarget(placement);
+    // A ticket-only ssh backend has no recorded placement yet: its derived `<remote>/<name>` still
+    // lets the per-remote listing prove the workspace exists (T1417, D824).
+    const sshTarget = sshPlacementTarget(placement) ?? sshOverrideTarget(deps, ticketId, hint);
     listed = pickTicketSandbox(all, ticketId, hint, (m) => deps.debug?.(`[sandbox] ${m}`),
       sshTarget === undefined ? undefined : { remote: sshTarget.remote, name: sshTarget.sandboxName });
     deps.remember?.(ticketId, listed?.core ?? null);
@@ -192,6 +213,44 @@ function sshTicketSandbox(deps: TicketSandboxDeps, ticketId: number, placement: 
     ...(deps.sandboxMemory ? { sandboxMemory: deps.sandboxMemory() } : {}),
   });
   return { runner, sandboxName: placement.sandboxName ?? '' };
+}
+
+/**
+ * The placement a config-level `ssh:<remote>` implies before a launch records one (T1417): the
+ * launch derives the same name (`sshSandboxName`, D555), so every host step reaches the same
+ * workspace. `null` when the name cannot be derived (no ssh deps, no install id, a non-ssh core).
+ */
+function sshOverridePlacement(deps: TicketSandboxDeps, ticketId: number, core: string, backend: TicketBackend): TicketPlacement | null {
+  const remote = parseSshBackend(backend);
+  const installId = deps.sshRunner?.installId();
+  if (remote === undefined || installId === undefined || !sshAllowed(core)) return null;
+  try {
+    const name = sshSandboxName(deps.projectRoot(ticketId), installId, ticketId, core as SshCore);
+    return { backend: 'ssh', core, sandboxName: `${remote}/${name}`, reason: null };
+  } catch {
+    return null;
+  }
+}
+
+/** A ticket-only ssh backend: its runner, or a refusing one with the reason (never undefined, never a host step). */
+function sshOverrideTicketSandbox(deps: TicketSandboxDeps, ticketId: number, core: string, backend: TicketBackend): TicketSandbox | undefined {
+  const placement = sshOverridePlacement(deps, ticketId, core, backend);
+  if (placement !== null) return sshTicketSandbox(deps, ticketId, placement);
+  const refusal = deps.sshRunner === undefined
+    ? SSH_DEPS_MISSING
+    : !sshAllowed(core)
+      ? `${core === '' ? 'no core' : core}: ssh backend unsupported`
+      : 'ssh: the karst install id is not available';
+  return { runner: blockedSshRunner(refusal), sandboxName: '' };
+}
+
+/** The `<remote>/<name>` a ticket-only ssh backend names, for the listing's own-remote match. */
+function sshOverrideTarget(deps: TicketSandboxDeps, ticketId: number, core: string | null): { readonly remote: string; readonly sandboxName: string } | undefined {
+  if (core === null) return undefined;
+  const backend = ticketBackendSetting(backendForCore(deps.backends(), core), deps.ticketOverride?.(ticketId)) ?? 'host';
+  if (!isSshBackend(backend)) return undefined;
+  const placement = sshOverridePlacement(deps, ticketId, core, backend);
+  return placement === null ? undefined : sshPlacementTarget(placement);
 }
 
 /** The runner of a recorded ssh placement and its probe; undefined for every other placement. The listing has no ssh entries. */
@@ -228,7 +287,11 @@ export function ticketKillContextOf(deps: TicketSandboxDeps, ticketId: number): 
   const placement = deps.placementOf?.(ticketId);
   if (placement?.backend === 'ssh') return sshDockerKillContextFor(deps.sshRunner, placement);
   // Stryker disable next-line StringLiteral: equivalent, `backendForCore` only needs a core NAME and '' selects the host
-  return (placement?.backend ?? backendForCore(deps.backends(), deps.coreOf(ticketId) ?? '')) === 'docker' ? () => dockerKillContext(deps.dockerProc) : undefined;
+  const core = deps.coreOf(ticketId) ?? '';
+  // With no placement a ticket-only override decides (T1417): an ssh remote reads its own daemon.
+  const backend = placement?.backend ?? ticketBackendSetting(backendForCore(deps.backends(), core), deps.ticketOverride?.(ticketId)) ?? 'host';
+  if (isSshBackend(backend)) return sshDockerKillContextFor(deps.sshRunner, sshOverridePlacement(deps, ticketId, core, backend));
+  return backend === 'docker' ? () => dockerKillContext(deps.dockerProc) : undefined;
 }
 
 /**
@@ -257,7 +320,8 @@ export async function ticketSandboxContext(deps: TicketSandboxDeps, ticketId: nu
 export function ticketGateProcess(deps: TicketSandboxDeps, ticketId: number, opts: { readonly slotted?: boolean } = {}): GateProcessRunner | undefined {
   if (deps.placementOf?.(ticketId)?.backend === 'host') return undefined;
   const legacy = ticketSandboxRunner(deps, ticketId);
-  const listing = deps.inventory !== undefined && selectedSandboxBackends(deps.backends()).length > 0;
+  // A ticket-only override turns the feature on too: the listing is worth consulting (T1417).
+  const listing = deps.inventory !== undefined && (deps.selectedBackends?.() ?? selectedSandboxBackends(deps.backends())).length > 0;
   if (!listing && !legacy?.runner.runGate) return undefined;
   const slot = (gate: GateProcessRunner): GateProcessRunner =>
     opts.slotted && deps.gateSlots ? withGateSlot({ ...deps.gateSlots, limit: () => resolveGateSlots(deps.sandboxLimits?.()) }, ticketId, gate) : gate;
@@ -339,7 +403,12 @@ export function scheduleSandboxReattach(
   onError: (err: unknown) => void,
   delayMs = SANDBOX_REATTACH_DELAY_MS,
 ): boolean {
-  if (!deps || !manifest || selectedSandboxBackends(manifest.agentBackends).length === 0) return false;
+  // The project selection plus this ticket's own override: a ticket-only sandbox reattaches too (T1417).
+  // A ticket the store does not hold (a test seam) scopes nothing: every open override counts.
+  const projectId = ((): number | undefined => {
+    try { return getTicket(store, ticketId).projectId ?? undefined; } catch { return undefined; }
+  })();
+  if (!deps || !manifest || effectiveSelectedBackends(manifest, store, projectId).length === 0) return false;
   setTimeout(() => {
     reattachTicketSandbox(deps, store, manifest, ticketId, isHealthy).catch(onError);
   }, delayMs).unref?.();
@@ -362,15 +431,18 @@ export function withSandboxSpin<S, M, O extends object, R>(
 
 /**
  * The remote of a ticket's own ssh workspace: the recorded placement decides (D827: a ticket can select a remote
- * no core selects); with no placement or no recorded name, the remote that the core selects. Undefined for a non-ssh ticket.
+ * no core selects); with no placement or no recorded name, the ticket override (T1417) or the remote that the core
+ * selects. Undefined for a non-ssh ticket.
  */
-export function ticketSshRemote(placement: TicketPlacement | null, backends: AgentBackends | undefined, core: string | null): string | undefined {
+export function ticketSshRemote(placement: TicketPlacement | null, backends: AgentBackends | undefined, core: string | null, override?: TicketBackend | null): string | undefined {
   if (placement !== null && placement.backend !== 'ssh') return undefined;
   const recorded = sshPlacementTarget(placement)?.remote;
   if (recorded !== undefined) return recorded;
-  // An ssh placement without a workspace name yet: its core still names the remote. No core selects nothing ('' is host).
+  // An ssh placement without a workspace name yet (or a ticket-only ssh override, T1417): the
+  // ticket's own backend names the remote, else its core. No backend selects nothing ('' is host).
+  const key = placement?.core ?? core ?? '';
   // Stryker disable next-line StringLiteral: equivalent, any name that no core has selects host
-  return parseSshBackend(backendForCore(backends, placement?.core ?? core ?? ''));
+  return parseSshBackend(ticketBackendSetting(backendForCore(backends, key), override) ?? 'host');
 }
 
 export interface TicketSandboxBindingsInput extends Omit<TicketSandboxDeps, 'bridgeOf'> {
@@ -387,6 +459,11 @@ export interface TicketSandboxBindingsInput extends Omit<TicketSandboxDeps, 'bri
   readonly ensureInSync?: (ticketId: number) => Promise<EnsureSyncResult>;
   /** The host itself stopped this ticket's sandbox after an accepted marker (arch:AC-37): host gates still run. */
   readonly hostEnded?: (ticketId: number) => boolean;
+  /**
+   * This window's project, so the ticket-override union is read from its own tickets only (`@arch:PROJECTS`).
+   * Absent = every project (one project per store, as the tests use).
+   */
+  readonly projectIdOf?: () => number | undefined;
 }
 
 /** Everything extension.ts binds for sandboxed tickets (arch:AC-32), so the host file stays bindings-only. */
@@ -401,6 +478,16 @@ export function createTicketSandboxBindings(input: TicketSandboxBindingsInput) {
     // The listing's answer wins over the (possibly null) session provider for every sync reader too.
     coreOf: (ticketId) => cores.get(ticketId) ?? input.coreOf(ticketId),
     placementOf,
+    // A ticket-only override is the per-ticket fallback when no placement is recorded (T1417).
+    ticketOverride: input.ticketOverride ?? ((ticketId) => {
+      try { return getTicket(input.store, ticketId).agentBackend ?? null; } catch { return null; }
+    }),
+    // The project selection plus every open ticket's override: a ticket-only sandbox turns the
+    // feature on for the listing, gates and reattach too (T1417).
+    selectedBackends: input.selectedBackends ?? (() => mergeSelectedBackends(
+      selectedSandboxBackends(input.backends()),
+      effectiveSelectedBackends(input.manifest(), input.store, input.projectIdOf?.()),
+    )),
     inventory: input.inventory ?? (async (ticketId) => {
       const inv = await listProjectSandboxes({
         projectRoot: input.projectRoot(ticketId), sbx: input.proc ?? NODE_SBX_PROCESS, docker: input.dockerProc ?? NODE_DOCKER_PROCESS,
@@ -408,8 +495,8 @@ export function createTicketSandboxBindings(input: TicketSandboxBindingsInput) {
       });
       // A configured runner that could not list may be the one holding this ticket's sandbox: not "none" (arch:AC-39).
       // An ssh listing is per remote: only the ticket's OWN remote counts (T801), never a remote another core selects.
-      const wanted = selectedSandboxBackends(input.backends()).filter((kind) => kind !== 'ssh');
-      const ownRemote = ticketSshRemote(placementOf(ticketId), input.backends(), deps.coreOf(ticketId));
+      const wanted = (deps.selectedBackends?.() ?? selectedSandboxBackends(input.backends())).filter((kind) => kind !== 'ssh');
+      const ownRemote = ticketSshRemote(placementOf(ticketId), input.backends(), deps.coreOf(ticketId), deps.ticketOverride?.(ticketId));
       // Stryker disable next-line ConditionalExpression: equivalent, no listing error starts with "ssh undefined:"
       const ownRemoteFailed = (e: string): boolean => ownRemote !== undefined && e.startsWith(`ssh ${ownRemote}:`);
       const failed = inv.errors.filter((e) => wanted.some((kind) => e.startsWith(`${kind} `)) || ownRemoteFailed(e));

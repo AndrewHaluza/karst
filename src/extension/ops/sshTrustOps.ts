@@ -5,7 +5,7 @@
  * import, the caller injects the modal (@arch:DBG-01 debug is a callback).
  */
 import { backendForCore, parseSshBackend, type AgentBackends, type TicketBackend } from '../../agent/backendChoices.js';
-import { ticketBackendSetting } from '../../agent/effectiveBackend.js';
+import { ticketBackendSetting, ticketBackendUsable } from '../../agent/effectiveBackend.js';
 import {
   isRemoteTrusted,
   readRemoteTrust,
@@ -33,6 +33,9 @@ export function sshRemoteFor(
   core: string,
   ticketOverride?: TicketBackend | null,
 ): SshRemoteChoice | undefined {
+  // An override the core cannot use (a removed remote, agy, a docker-mode remote that does not
+  // ship the core) resolves to the host: no trust prompt and no ssh (T1417, arch:AC-31).
+  if (ticketOverride !== null && ticketOverride !== undefined && !ticketBackendUsable(core, ticketOverride, remotes).ok) return undefined;
   // backendForCore never returns undefined, so the ticket setting is always defined here.
   const name = parseSshBackend(ticketBackendSetting(backendForCore(backends, core), ticketOverride)!);
   if (name === undefined) return undefined;

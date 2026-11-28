@@ -146,14 +146,73 @@ describe('buildSandbox shell probe', () => {
 });
 
 describe('buildSandboxView ssh project (T1387)', () => {
-  it.each(['ssh:devbox', 'ssh'] as const)('a %s project with no placement shows the host strip, never a docker sandbox', (project) => {
-    expect(buildSandboxView({ project, ticketOverride: null, core: 'claude' })).toMatchObject({
-      backend: 'host', workspace: 'worktree', actions: false, note: 'ssh backend has no runner yet',
+  it('a ssh:<name> project is an ssh sandbox (the runner exists since D555), never a docker one', () => {
+    expect(buildSandboxView({ project: 'ssh:devbox', ticketOverride: null, core: 'claude' })).toEqual({
+      backend: 'ssh', core: 'claude', workspace: 'clone', network: 'ssh remote (commit only)', actions: true, carry: false,
+      shell: { available: false, why: 'No sandbox yet' },
+    });
+    // A bare `ssh` kind names no remote: it is only reachable as a recorded placement kind.
+    expect(buildSandboxView({ project: 'ssh', ticketOverride: null, core: 'claude' })).toMatchObject({
+      backend: 'host', workspace: 'worktree', actions: false, note: 'ssh backend names no remote',
+    });
+    expect(buildSandboxView({ project: 'ssh:devbox', ticketOverride: null, core: 'antigravity' })).toMatchObject({
+      backend: 'host', note: 'antigravity: ssh backend unsupported',
     });
   });
 
-  it('a ssh:<name> project from agentBackends reaches the card as the host strip', () => {
+  it('a ssh:<name> project from agentBackends reaches the card as the ssh sandbox', () => {
     const view = buildSandbox({ agentBackends: { claude: 'ssh:devbox' } } as never, { id: 1 }, 'claude');
-    expect(view).toMatchObject({ backend: 'host', note: 'ssh backend has no runner yet' });
+    expect(view).toMatchObject({ backend: 'ssh', workspace: 'clone', actions: true });
+  });
+});
+
+describe('buildSandboxView per-ticket backend (T1417)', () => {
+  const devbox = { host: 'vm', user: 'karst', mode: 'direct' as const, remoteDir: '/srv/karst' };
+
+  it('a ticket-only ssh override with project host and no placement is a sandbox, not the host strip', () => {
+    expect(buildSandboxView({ project: 'host', ticketOverride: 'ssh:devbox', remotes: { devbox }, core: 'claude' })).toEqual({
+      backend: 'ssh', core: 'claude', workspace: 'clone', network: 'ssh remote (commit only)', actions: true, carry: false,
+      shell: { available: false, why: 'No sandbox yet' },
+    });
+  });
+
+  it('a ticket-only sbx override turns the card on for a project with no sandbox', () => {
+    expect(buildSandboxView({ project: undefined, ticketOverride: 'sbx', core: 'claude' })).toMatchObject({ backend: 'sbx', actions: true });
+  });
+
+  it('an unusable override keeps the project decision (the launch fails closed to the host)', () => {
+    // removed remote + host project: host
+    expect(buildSandboxView({ project: 'host', ticketOverride: 'ssh:gone', remotes: {}, core: 'claude' })).toMatchObject({ backend: 'host', actions: false });
+    // removed remote + sbx project: the project still decides
+    expect(buildSandboxView({ project: 'sbx', ticketOverride: 'ssh:gone', remotes: {}, core: 'claude' })).toMatchObject({ backend: 'sbx', actions: true });
+    // agy can never ssh
+    expect(buildSandboxView({ project: 'host', ticketOverride: 'ssh:devbox', remotes: { devbox }, core: 'antigravity' })).toMatchObject({ backend: 'host', actions: false });
+  });
+
+  it('a ticket opt-out keeps the actions of a sandbox the ticket still has', () => {
+    expect(buildSandboxView({ project: 'sbx', ticketOverride: 'host', core: 'claude', shell: { available: true, why: null } })).toEqual({
+      backend: 'host', core: 'claude', workspace: 'worktree', network: 'none (host)', actions: true, carry: false, hostProtection: 'prompted',
+      shell: { available: true, why: null }, note: 'ticket opted out of the sandbox backend',
+    });
+  });
+});
+
+describe('buildSandbox for a ticket-only sandbox (T1417)', () => {
+  it('shows the runtime strip and probes the sandbox shell', () => {
+    const sandboxShell = vi.fn().mockReturnValue({ available: true, why: null });
+    const view = buildSandbox(
+      { agentBackends: { claude: 'host' }, remotes: { devbox: { host: 'vm', user: 'karst', mode: 'direct', remoteDir: '/srv/karst' } }, sandboxShell },
+      { id: 1, agentBackend: 'ssh:devbox' },
+      'claude',
+    );
+    expect(view).toMatchObject({ backend: 'ssh', actions: true, shell: { available: true } });
+    expect(sandboxShell).toHaveBeenCalledWith(1);
+  });
+
+  it('an unusable override follows the project: no shell probe for a host ticket', () => {
+    const sandboxShell = vi.fn();
+    const view = buildSandbox({ agentBackends: { claude: 'host' }, remotes: {}, sandboxShell }, { id: 1, agentBackend: 'ssh:gone' }, 'claude');
+    expect(view).toMatchObject({ backend: 'host' });
+    expect(sandboxShell).not.toHaveBeenCalled();
   });
 });

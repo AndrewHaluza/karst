@@ -5,7 +5,7 @@ import { disposeFailures } from '../../agent/disposeResult.js';
 import { backendCoreKey, backendForCore, type AgentBackends, type TicketBackend } from '../../agent/backendChoices.js';
 import { accountForLaunch } from '../../agent/accounts/registry.js';
 import { resolveBackend, type ResolveBackendInput, type ResolvedBackend } from '../../agent/backendResolver.js';
-import { ticketBackendSetting } from '../../agent/effectiveBackend.js';
+import { effectiveTicketBackend } from '../../agent/effectiveBackend.js';
 import { sbxName } from '../../agent/sbx/sbxName.js';
 import { NODE_SBX_PROCESS, type SbxProcess } from '../../agent/sbx/sbxProcess.js';
 import { sbxCloneDir } from '../../agent/sbx/sbxClone.js';
@@ -83,8 +83,9 @@ export interface BackendSessionInput {
 }
 
 /**
- * The `openSession` options for the manifest's `agentBackends` entry of the session core (arch:AC-32).
- * Absent → no options at all, so a host launch is byte-identical to before.
+ * The `openSession` options for the backend of the session core (arch:AC-32): the ticket's own
+ * override when it has one (T1417), else the manifest's `agentBackends` entry. Neither present →
+ * no options at all, so a host launch is byte-identical to before.
  */
 /** The account for the sandbox check: the explicit one, else the resumed session's; none for a new launch (the active account). */
 function accountFor(core: string, resume: string | undefined, explicit?: string): { account?: string } {
@@ -97,9 +98,21 @@ export function backendSessionOptions(input: BackendSessionInput): {
   onBackend?: (line: string) => void;
   bridgeFor?: (ticketId: number) => Promise<BridgePaths>;
 } {
-  // The project owns whether the feature is on: a ticket opt-out alone changes nothing.
-  if (input.backends === undefined) return {};
-  const backend = ticketBackendSetting(backendForCore(input.backends, input.core), input.ticketOverride)!;
+  // The project map is not the only way the feature is on: a ticket override selects any backend
+  // the core can use, also in a project with no `agentBackends` map (T1417).
+  const override = input.ticketOverride ?? null;
+  if (input.backends === undefined && override === null) return {};
+  const effective = effectiveTicketBackend(input.core, backendForCore(input.backends, input.core), override, input.remotes);
+  if (effective.problem !== null) {
+    // An override the core cannot use never becomes a silent host run (arch:AC-31): the launch runs
+    // prompted on the host, says why, and the placement records this same reason.
+    input.warn?.(`${input.ticketLabel} runs prompted on the host: ${effective.problem}`);
+    return {
+      onBackend: (line) => input.info(`[session] ticket ${input.ticketLabel} backend: ${line}`),
+      resolveRunner: () => Promise.resolve({ runner: HOST_SESSION_RUNNER, line: `host (${effective.problem})` }),
+    };
+  }
+  const backend = effective.backend;
   // v1: a multi-repo ticket starts as a normal host session from the beginning (host prompts as usual; arch:AC-31 host mode).
   if (backend !== 'host' && (input.worktreeCount ?? 1) > 1) {
     return { onBackend: (line) => input.info(`[session] ticket ${input.ticketLabel} backend: ${line}`), resolveRunner: () => Promise.resolve({ runner: HOST_SESSION_RUNNER, line: 'host (multi-repo ticket: no sandbox in v1)' }) };
@@ -114,7 +127,8 @@ export function backendSessionOptions(input: BackendSessionInput): {
       ...(input.remotes ? { remotes: input.remotes } : {}),
       ...(input.installId !== undefined ? { installId: input.installId } : {}),
       extendBackendStep: input.extendBackendStep,
-      backends: { ...input.backends, [backendCoreKey(input.core)]: backend, [input.core]: backend }, core: input.core, projectRoot: input.projectRoot, ticketId: input.ticketId,
+      // A ticket-only override still reaches the resolver: with no project map this is a one-entry map.
+      backends: { ...(input.backends ?? {}), [backendCoreKey(input.core)]: backend, [input.core]: backend }, core: input.core, projectRoot: input.projectRoot, ticketId: input.ticketId,
       ...accountFor(input.core, input.resumeSessionId, input.account),
       ...(bridgePaths?.dir ? { bridgeDir: bridgePaths.dir } : {}),
       ...(input.debug ? { log: input.debug } : {}),
