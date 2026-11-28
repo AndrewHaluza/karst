@@ -2,6 +2,7 @@ import type { TicketFormState } from './state.js';
 import type { ContextBrief, TicketSearchResult } from '../../integrations/ticketing.js';
 import { isHttpUrl } from '../shared/url.js';
 import { isKnownProvider } from '../../agent/registry.js';
+import { parseTicketBackend, type TicketBackend } from '../../agent/backendChoices.js';
 import { MAX_PASTE_BYTES } from '../../attachments/ingest.js';
 import type { ActionResultMessage } from '../../model/actionResult.js';
 import type { AnalysisPass } from '../../workflow/classify/runAnalysis.js';
@@ -48,10 +49,10 @@ export interface TicketDraftFields {
    */
   ticketType: string | null;
   /**
-   * Create-mode sandbox opt-out (arch:AC-32): 'host' or '' (inherit). Absent =
-   * untouched. A ticket can never opt INTO a backend, so nothing else is valid.
+   * Create-mode backend override (arch:AC-32/AC-35): any backend the session core
+   * can use (`TicketBackend`), or '' for inherit. Absent = untouched.
    */
-  agentBackend?: 'host' | '';
+  agentBackend?: TicketBackend | '';
   /**
    * Analysis outputs. Present ONLY when the user edited the field since the last
    * analysis; absent = leave the stored value alone ('' clears it).
@@ -127,7 +128,7 @@ export type TicketFormMessage =
   | { type: 'set-preset'; id: string }
   // id may be '' — "Inherit (settings)", which clears the ticket's type.
   | { type: 'set-type'; id: string }
-  | { type: 'set-backend'; id: 'host' | '' }
+  | { type: 'set-backend'; id: TicketBackend | '' }
   | { type: 'analyze'; prompt: string; draft?: FormDraft }
   // D159: resolve an op (classify/suggest/…) usage-limit park from its error
   // notification — the same three actions the dashboard offers for a stage
@@ -275,8 +276,8 @@ export interface TicketFormActions {
    */
   setPreset: (id: string) => void | Promise<void>;
   setType: (id: string) => void | Promise<void>;
-  /** `'host'` opts the ticket out of the project's sandbox backend; `''` inherits. Never opts in. */
-  setBackend: (id: 'host' | '') => void | Promise<void>;
+  /** Any usable per-ticket backend, or `''` to inherit the project entry (T1417). */
+  setBackend: (id: TicketBackend | '') => void | Promise<void>;
   analyze: (prompt: string, draft?: FormDraft) => void | Promise<void>;
   /** D159: pick an agent/model and re-run the parked op (the analysis). */
   usageLimitParkPick: (parkId: number) => void | Promise<void>;
@@ -391,8 +392,16 @@ function parseDraftFields(m: Record<string, unknown>): TicketDraftFields | null 
   // or malformed reads as "local ticket only" — a stale page must never mint
   // an unrequested remote task (the host re-checks capability + binding too).
   const createInProvider = m.createInProvider === true;
-  if (m.agentBackend !== undefined && m.agentBackend !== 'host' && m.agentBackend !== '') return null;
-  const agentBackend = m.agentBackend as 'host' | '' | undefined;
+  // '' is the inherit choice; anything else must be an accepted per-ticket backend.
+  let agentBackend: TicketBackend | '' | undefined;
+  if (m.agentBackend !== undefined) {
+    if (m.agentBackend === '') agentBackend = '';
+    else {
+      const parsed = parseTicketBackend(m.agentBackend);
+      if (parsed === null) return null;
+      agentBackend = parsed;
+    }
+  }
   const intent = typeof m.intent === 'string' ? m.intent : undefined;
   const codePointers = typeof m.codePointers === 'string' ? m.codePointers : undefined;
   return {
@@ -481,9 +490,12 @@ export function parseTicketFormMessage(raw: unknown): TicketFormMessage | null {
       // id may be '' ("Inherit"); require a string, not a non-empty one. The
       // vocabulary itself is enforced by the store writer, the single authority.
       return typeof m.id === 'string' ? { type: 'set-type', id: m.id } : null;
-    case 'set-backend':
-      // Opt-OUT only: anything but 'host' or the empty inherit choice is dropped.
-      return m.id === 'host' || m.id === '' ? { type: 'set-backend', id: m.id } : null;
+    case 'set-backend': {
+      // '' is the inherit choice; any other value must be an accepted backend.
+      if (m.id === '') return { type: 'set-backend', id: '' };
+      const backend = parseTicketBackend(m.id);
+      return backend === null ? null : { type: 'set-backend', id: backend };
+    }
     case 'analyze':
       // prompt may be empty (a fetched ticket with no typed prompt yet); the
       // host has the persisted brief to reason over in that case.
@@ -617,7 +629,7 @@ export function routeTicketFormAction(
       actions.setType(msg.id);
       return;
     case 'set-backend':
-      actions.setBackend(msg.id);
+      void actions.setBackend(msg.id);
       return;
     case 'analyze':
       actions.analyze(msg.prompt, msg.draft);

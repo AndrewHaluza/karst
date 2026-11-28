@@ -328,6 +328,11 @@ export class TicketFormManager {
     private readonly onDiscarded?: () => void,
     /** Debug sink for the silent close of a restored form that cannot be adopted. */
     private readonly debug: (message: string) => void = () => {},
+    /**
+     * Whether a sandbox still exists for a ticket (T1417), which locks the
+     * backend select. Async and host-side; a rejected probe fails closed.
+     */
+    private readonly probeSandbox: (ticketId: number) => Promise<boolean> = async () => false,
   ) {}
 
   /**
@@ -496,6 +501,9 @@ export class TicketFormManager {
     // Mutable alongside `boundId`: a bound create panel is re-keyed to its
     // ticket id, and the dispose handler must drop the key it ended up under.
     let panelKey = key;
+    // The async sandbox probe's latest answer. `undefined` = not known yet, which
+    // the state builder treats as "has a sandbox" (fail closed, D826).
+    let sandboxPresent: boolean | undefined;
 
     const pushState = (): void => {
       if (disposed) return;
@@ -512,6 +520,7 @@ export class TicketFormManager {
         this.recentModels(),
         this.branchCandidates(),
         prefill?.subtaskParentId,
+        () => sandboxPresent,
       );
       // A prefilled create page shows the prefill only until it has a ticket;
       // from then on the stored ticket is the truth.
@@ -547,6 +556,26 @@ export class TicketFormManager {
       // stays iconless until `bindTicket` gives it an id.
       const icon = boundId === undefined ? undefined : this.iconFor?.(boundId);
       if (icon) panel.setIcon(icon);
+    };
+    /**
+     * Resolve the sandbox lock once for the current binding. The state builder
+     * treats a missing answer as locked; when the probe proves `absent` the
+     * next push unlocks the select. A rejected probe keeps the lock (fail closed).
+     */
+    const refreshSandboxLock = (): void => {
+      if (boundId === undefined || disposed) return;
+      const id = boundId;
+      void this.probeSandbox(id)
+        .then((present) => {
+          if (disposed || boundId !== id || sandboxPresent === present) return;
+          sandboxPresent = present;
+          pushState();
+        })
+        .catch(() => {
+          if (disposed || boundId !== id || sandboxPresent === true) return;
+          sandboxPresent = true;
+          pushState();
+        });
     };
     const ctx: TicketFormActionsCtx = {
       post: (message) => {
@@ -605,6 +634,8 @@ export class TicketFormManager {
         // created focus-taking and the user never moved away — creation fires
         // no view-state event, so the tracked flag is the only way to know.
         if (panelActive) this.onViewActivated?.(id, true);
+        // The backend lock now depends on this ticket's sandbox.
+        refreshSandboxLock();
       },
       get stagedAttachments() {
         return staged;
@@ -702,6 +733,7 @@ export class TicketFormManager {
     // A restored proposal form takes back the draft row it minted before the reload.
     if (mintedTicketId !== undefined) ctx.bindTicket(mintedTicketId);
     pushState();
+    refreshSandboxLock();
     // Creation focuses the panel, and `onDidChangeViewState` fires on changes,
     // not on the initial activation — report it so the sidebar highlights it
     // (a create panel reports nothing until it has a ticket).

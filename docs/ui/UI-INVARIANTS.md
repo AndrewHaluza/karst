@@ -314,7 +314,7 @@ Clear filters link. The filters are `queueFilters` in the webview `view` state: 
 survive a reload and are never posted.
 END_DOC_BLOCK: [@ui:SIDEBAR-QUEUE]
 
-## [@ui:TICKET-FORM-MIGRATION-EXCEPTIONS] Ticket-form migration exceptions (T690, T862, T926, T972, T1021, T1301, T1313, T1355)
+## [@ui:TICKET-FORM-MIGRATION-EXCEPTIONS] Ticket-form migration exceptions (T690, T862, T926, T972, T1021, T1301, T1313, T1355, T1417)
 
 | Ticket | Date | Draft | What changed | File |
 |---|---|---|---|---|
@@ -326,6 +326,7 @@ END_DOC_BLOCK: [@ui:SIDEBAR-QUEUE]
 | T1301 | 2026-11-22 | D748 | Production-readiness sweep SET-49/50/51/52/53/54/55/57/58/59/60/61/62: the action bar and settings scroll region, the honest loading and fetch-error states, the host-side Cancel confirmation, the auto-growing title textarea and the copy fixes | `src/ui/ticketForm/webview.html` |
 | T1313 | 2026-11-22 | D796 | Hidden "Stop using pick" button for an active carried usage-limit pick (`@arch:AC-65`) in the existing action row, beside the reason so Cancel stays first and the primary stays last; the host builds its label (`activeCarryViews`); no new region | `src/ui/ticketForm/webview.html` |
 | T1355 | 2026-11-25 | D835 | Staged draft files in the existing attachment list (a staged tile uses the ordinary tile markup; its remove button posts `unstage-attachment`, and it has no open action); no new region and no layout change | `src/ui/ticketForm/webview.html` |
+| T1417 | 2026-11-28 | D827 | Per-ticket Sandbox backend picker (T1417, `@arch:AC-35`): inherit the project entry or pick any backend the session core can use (`host`, `sbx`/`docker`, each `ssh:<remote>`), locked while a sandbox exists, with an unusable-override warning in the existing settings block | `src/ui/ticketForm/webview.html` |
 
 Each row is scoped by its ticket brief and expires with the ticket-form migration: the React ticket form must re-home these behaviours, never carry the vanilla code across.
 END_DOC_BLOCK: [@ui:TICKET-FORM-MIGRATION-EXCEPTIONS]

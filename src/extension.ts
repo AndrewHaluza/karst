@@ -2352,6 +2352,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       },
       listBaseBranches: (repoPath: string) => listBaseBranchCandidates(defaultGitRunner, repoPath),
       branchCandidatesCache: baseBranchCandidates,
+      // T1417: the ticket form's backend lock. `remotes` rides the `manifest`
+      // getter above (read fresh on every state push), like `agentBackends`.
+      hasSandbox: (ticketId: number) => sandboxB?.hasSandbox(ticketId) ?? Promise.resolve(false),
+      isSessionOpen: (ticketId: number) => sessions.isOpen(ticketId),
     }),
     listInstalledApproachIds,
     listAgents,
@@ -2369,6 +2373,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     () => Object.fromEntries(baseBranchCandidates),
     () => provider.refresh(),
     (m) => logger.debug(m),
+    // T1417: lock the backend select while a sandbox/remote workspace exists.
+    // `hasSandbox` is the task-2 per-ticket lookup (D826: unknown counts as true).
+    (ticketId: number) => sandboxB?.hasSandbox(ticketId) ?? Promise.resolve(false),
   );
 
   // Full agent-pool rows for the Settings "Agents" tab. Unlike `listAgents`
