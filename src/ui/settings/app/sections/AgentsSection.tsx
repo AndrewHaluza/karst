@@ -24,6 +24,7 @@ import { useSettingsApp } from '../SettingsAppContext.js';
 import { Button } from '../primitives/Button.js';
 import { RolesTab } from './RolesTab.js';
 import { BackendPanel } from './BackendPanel.js';
+import { RemotesPanel } from './RemotesPanel.js';
 import { ProfilesTab } from './ProfilesTab.js';
 import { AccountsTab } from './AccountsTab.js';
 import { ChannelsTab } from './ChannelsTab.js';
@@ -291,7 +292,10 @@ export function AgentsSection() {
         ) : route.tab === 'accounts' ? (
           <AccountsTab route={route} navigate={navigate} />
         ) : route.tab === 'sandbox' ? (
-          <BackendPanel />
+          <>
+            <BackendPanel />
+            <RemotesPanel />
+          </>
         ) : route.tab === 'channels' ? (
           <ChannelsTab route={route} navigate={navigate} />
         ) : (

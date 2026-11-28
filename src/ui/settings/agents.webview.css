@@ -737,6 +737,77 @@
 }
 #section-agents .backend-recheck { margin-block-start: var(--k-space-3); }
 
+/* D825: the ssh half of the row. The status is a line (mode · reason/pending
+   facts) with the operator's warnings UNDER an ok status in the warn colour;
+   an unconfirmed remote puts the confirm action on the same line. */
+#section-agents .backend-status.ssh-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--k-space-1) var(--k-space-2);
+}
+#section-agents .backend-status .backend-status-warning {
+  display: block;
+  flex-basis: 100%;
+  color: var(--vscode-editorWarning-foreground, var(--k-warning));
+}
+#section-agents .backend-ssh-mode { white-space: normal; }
+
+/* The Remotes table (D825): one bordered row per declared remote. The row head
+   carries the target and the row's actions; the fields below keep the shared
+   form grammar, so they stack at the 699px container tier (@ui:RD-TIERS,
+   @ui:UI-R43). */
+#section-agents .remotes-panel { container: remotes-tab / inline-size; }
+#section-agents .remotes-table { display: flex; flex-direction: column; gap: var(--k-space-4); }
+#section-agents .remotes-row {
+  border: var(--k-border-w) solid var(--vscode-panel-border, var(--k-border));
+  border-radius: var(--k-radius-md);
+  padding: var(--k-space-4) var(--k-space-5);
+  min-width: 0;
+}
+#section-agents .remotes-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--k-space-3);
+  margin-bottom: var(--k-space-4);
+}
+#section-agents .remotes-target {
+  font-family: var(--k-font-mono);
+  font-size: var(--k-text-sm);
+  color: var(--k-text-dim);
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+#section-agents .remotes-row-actions { display: flex; flex-wrap: wrap; gap: var(--k-space-2); }
+/* The status is a full-width row under the fields: a caption and the line. It
+   spans both form tracks so a long reason never squeezes into the label column. */
+#section-agents .remotes-status {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-space-2);
+  min-width: 0;
+}
+#section-agents .remotes-status > .field-label {
+  margin: 0;
+  font-size: var(--k-text-xs);
+  color: var(--k-text-dim);
+}
+/* A select inside a form-grid Field is the control track, like `.k-input`; the
+   status meta sits under it (the shared form grammar owns the tracks). */
+#section-agents .form-grid > .k-field > .k-select,
+#section-agents .form-grid > .k-field > .backend-status { grid-column: 2; min-width: 0; }
+@container settings-content (max-width: 699px) {
+  #section-agents .form-grid > .k-field > .k-select,
+  #section-agents .form-grid > .k-field > .backend-status { grid-column: 1; }
+}
+@container remotes-tab (max-width: 699px) {
+  #section-agents .remotes-row { padding: var(--k-space-3) var(--k-space-4); }
+  #section-agents .remotes-row-head { margin-bottom: var(--k-space-3); }
+}
+
 /* Quota card (Q4-SAVE): the "Saved" acknowledgement beside the control it saved. */
 #section-agents .accounts-quota-saved { font-size: var(--k-text-xs); color: var(--k-text-dim); }
 

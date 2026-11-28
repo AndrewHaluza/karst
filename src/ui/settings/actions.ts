@@ -1,5 +1,5 @@
 import { presetSlotCatalogWarnings, validatePresetSlotEfforts } from '../../agent/presetSlotEfforts.js';
-import type { AgentBackends, BackendWant } from '../../agent/backendChoices.js';
+import { wantedBackends, type AgentBackends, type BackendWant } from '../../agent/backendChoices.js';
 import type { ApproachDef, Manifest, OutputDef, RemoteDef } from '../../manifest/types.js';
 import { withAcceptedOutputs } from '../../approaches/pendingOutputs.js';
 import { validateManifest, ManifestError } from '../../manifest/schema.js';
@@ -102,6 +102,12 @@ export interface SettingsActionsDeps {
    * select what the ssh half checks (D825).
    */
   probeBackends?(want: BackendWant, remotes: Readonly<Record<string, RemoteDef>>, backends: AgentBackends | undefined): Promise<BackendStatuses>;
+  /**
+   * Ask (host-side, modal) and store the trust record for one declared remote
+   * (D553). Resolves true only on an explicit allow; the caller then re-probes.
+   * Absent when the host has no trust store (tests, a headless panel).
+   */
+  confirmRemoteTrust?(name: string): Promise<boolean>;
   /** Whether a ClickUp token is currently stored (drives the state flag). */
   hasToken(): Promise<boolean>;
   /** Write an agent file's full body under agentsDir (create or overwrite). */
@@ -565,6 +571,29 @@ export function buildSettingsActions(deps: SettingsActionsDeps): SettingsActions
           // a remote the file does not declare, and it runs only on this message.
           const loaded = deps.loadState();
           const status = await deps.probeBackends(want, loaded.manifest.remotes ?? {}, loaded.manifest.agentBackends);
+          ctx.post({ type: 'backend-status', status });
+        } catch (e) {
+          ctx.post({ type: 'error', message: errorMessage(e) });
+        }
+      },
+
+      /**
+       * An unconfirmed remote runs ZERO ssh (D553), so the status row offers a
+       * confirm instead of a probe. A decline changes nothing; an accept writes
+       * the record and then runs the SAME probe as Re-check, against the SAVED
+       * manifest, so the row shows the real preflight.
+       */
+      async confirmRemote(name: string): Promise<void> {
+        if (!deps.confirmRemoteTrust) return;
+        try {
+          if (!(await deps.confirmRemoteTrust(name))) return;
+          if (!deps.probeBackends) return;
+          const loaded = deps.loadState();
+          const status = await deps.probeBackends(
+            wantedBackends(loaded.manifest.agentBackends),
+            loaded.manifest.remotes ?? {},
+            loaded.manifest.agentBackends,
+          );
           ctx.post({ type: 'backend-status', status });
         } catch (e) {
           ctx.post({ type: 'error', message: errorMessage(e) });

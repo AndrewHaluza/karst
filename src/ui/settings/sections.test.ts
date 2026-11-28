@@ -250,6 +250,22 @@ describe('settings sections — mergeSection', () => {
     expect(merged.host).toBe(BASE.host);
   });
 
+  it('an agents save keeps an edited remotes map (D825, D553)', () => {
+    const remotes: Manifest['remotes'] = {
+      devbox: {
+        host: 'devbox.internal',
+        user: 'dev',
+        port: 2222,
+        keyPath: '~/.ssh/id_ed25519',
+        mode: 'direct',
+        remoteDir: '/home/dev/karst',
+        allowHostServices: false,
+      },
+    };
+    const incoming: Manifest = { ...BASE, remotes };
+    expect(mergeSection(BASE, incoming, 'agents').remotes).toEqual(remotes);
+  });
+
   it('never mutates either input', () => {
     const baseCopy = JSON.parse(JSON.stringify(BASE));
     const incoming: Manifest = { ...BASE, host: '0.0.0.0' };

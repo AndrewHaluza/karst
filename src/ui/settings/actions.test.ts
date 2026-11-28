@@ -140,6 +140,38 @@ describe('settings actions — checkBackends', () => {
     expect(probeBackends).toHaveBeenCalledWith({ sbx: false, docker: false, ssh: true }, manifest.remotes, manifest.agentBackends);
     expect(posted).toContainEqual({ type: 'backend-status', status });
   });
+
+  it('confirms a remote, then re-probes the SAVED manifest', async () => {
+    const status = {
+      sbx: { ok: true as const },
+      docker: { ok: true as const },
+      ssh: { devbox: { ok: true as const, facts: {} } },
+    };
+    const probeBackends = vi.fn(async () => status);
+    const confirmRemoteTrust = vi.fn(async () => true);
+    const manifest: Manifest = {
+      ...VALID,
+      remotes: { devbox: { host: 'devbox.example.com', user: 'karst', mode: 'direct', remoteDir: '/srv/karst' } },
+      agentBackends: { claude: 'ssh:devbox' },
+    };
+    const { actions, posted } = harness({
+      probeBackends,
+      confirmRemoteTrust,
+      loadState: () => ({ manifest, error: null }),
+    });
+    await actions.confirmRemote('devbox');
+    expect(confirmRemoteTrust).toHaveBeenCalledWith('devbox');
+    expect(probeBackends).toHaveBeenCalledWith({ sbx: false, docker: false, ssh: true }, manifest.remotes, manifest.agentBackends);
+    expect(posted).toContainEqual({ type: 'backend-status', status });
+  });
+
+  it('a declined confirm changes nothing and runs no probe', async () => {
+    const probeBackends = vi.fn();
+    const { actions, posted } = harness({ probeBackends, confirmRemoteTrust: async () => false });
+    await actions.confirmRemote('devbox');
+    expect(probeBackends).not.toHaveBeenCalled();
+    expect(posted).toEqual([]);
+  });
 });
 
 describe('settings actions — validate', () => {

@@ -2515,6 +2515,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           controlDir: sshControlDir(),
           ...(backends ? { backends } : {}),
         }),
+      // The Settings row's confirm uses the SAME trust record and the SAME
+      // modal as a launch (D553): a remote is confirmed once, not per surface.
+      confirmRemoteTrust: async (name) => {
+        const def = currentManifest()?.remotes?.[name];
+        if (def === undefined) return false;
+        return confirmRemoteTrust(
+          {
+            storageDir,
+            confirm: async (message, detail) => (await ask.warn(message, { modal: true, detail }, 'Allow')) === 'Allow',
+            warn: (m) => logger.warn(m),
+          },
+          { name, def },
+        );
+      },
       hasToken: (): Promise<boolean> => hasToken(context),
       // Native folder picker for a repository's repoPath (§ settings). No
       // validation here — whatever the user picks is just text in the field,
