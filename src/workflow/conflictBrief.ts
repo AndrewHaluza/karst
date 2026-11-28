@@ -43,7 +43,9 @@ export interface ConflictBriefInput {
  *   stage is decided by gate exit codes (`arch:BLOCKED`).
  *
  * Both endings promise the same delivery: the agent commits and never pushes;
- * Karst runs the gates and delivers the merge to the open PR (D247).
+ * Karst runs the gates and delivers the merge to the open PR (D247). The last
+ * line says to end the turn after the commit, because the auto-deliver starts
+ * when the session goes idle — any further step delays it (T1420).
  */
 function closingLines(stageCurrent: StageKey | null | undefined): string[] {
   const marker = markerStageFor(stageCurrent ?? null);
@@ -53,6 +55,7 @@ function closingLines(stageCurrent: StageKey | null | undefined): string[] {
       ? `When the merge is committed, emit the \`${marker}\` marker.`
       : `This ticket is ${where}: there is no marker to emit — the stage is decided by gate exit codes.`,
     'Commit the merge. Do not push. Karst runs the gates and delivers it to the open PR.',
+    'After the commit, end your turn: the delivery starts when this session goes idle.',
   ];
 }
 
@@ -116,7 +119,9 @@ export function renderConflictBrief(input: ConflictBriefInput): string {
     `2. \`git merge origin/${input.baseRef}\``,
     '3. Resolve every conflict, keeping BOTH sides\' intent — read the surrounding code before',
     '   choosing; a conflict marker deleted without understanding it is a silent regression.',
-    '4. Run the repository\'s build and tests before committing.',
+    '4. Before committing, run the type check and the tests of the files the merge touched, and',
+    '   fix what the merge broke. Do not run the full suites: Karst runs the gates on the merged',
+    '   tree before it delivers.',
     '',
     ...closingLines(input.stageCurrent),
     '',
