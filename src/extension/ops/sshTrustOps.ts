@@ -4,7 +4,7 @@
  * extension binding stays a modal and a closure. Host-agnostic: no `vscode`
  * import, the caller injects the modal (@arch:DBG-01 debug is a callback).
  */
-import { backendForCore, parseSshBackend, type AgentBackends } from '../../agent/backendChoices.js';
+import { backendForCore, parseSshBackend, type AgentBackends, type TicketBackend } from '../../agent/backendChoices.js';
 import { ticketBackendSetting } from '../../agent/effectiveBackend.js';
 import {
   isRemoteTrusted,
@@ -31,7 +31,7 @@ export function sshRemoteFor(
   backends: AgentBackends | undefined,
   remotes: Readonly<Record<string, RemoteDef>> | undefined,
   core: string,
-  ticketOverride?: 'host' | null,
+  ticketOverride?: TicketBackend | null,
 ): SshRemoteChoice | undefined {
   // backendForCore never returns undefined, so the ticket setting is always defined here.
   const name = parseSshBackend(ticketBackendSetting(backendForCore(backends, core), ticketOverride)!);

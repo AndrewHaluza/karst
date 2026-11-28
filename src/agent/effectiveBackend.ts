@@ -1,5 +1,14 @@
-import { backendForCore, type AgentBackends, type CoreBackend as AgentBackend } from './backendChoices.js';
-import { DOCKER_CORES, SBX_CORES } from './sandboxCores.js';
+import {
+  allowedBackends,
+  backendForCore,
+  parseSshBackend,
+  sshAllowed,
+  type AgentBackends,
+  type CoreBackend as AgentBackend,
+  type TicketBackend,
+} from './backendChoices.js';
+import { DOCKER_CORES, SBX_CORES, SSH_DOCKER_CORES } from './sandboxCores.js';
+import type { RemoteDef } from '../manifest/types.js';
 
 /** Result of a backend's preflight, reduced to what the UI needs. */
 export type BackendStatus = { readonly ok: true } | { readonly ok: false; readonly reason: string };
@@ -46,13 +55,66 @@ export function formatEffectiveBackends(rows: readonly EffectiveBackend[]): stri
 }
 
 /**
- * The backend setting one ticket launches with, given the session core's own
- * entry (`backendForCore`). The per-ticket override can only opt OUT to host; it
- * never selects a backend the project did not (arch:AC-32).
+ * The backend one ticket launches with (T1417, arch:AC-32/AC-35): the ticket's
+ * own override when it has one, else the project entry of the session core, else
+ * host. The override may select ANY backend the core can use (`TicketBackend`),
+ * so it also turns the sandbox feature ON for that ticket; whether the pair is
+ * usable is a separate question (`ticketBackendUsable`).
  */
 export function ticketBackendSetting(
   project: AgentBackend | undefined,
-  ticketOverride: 'host' | null | undefined,
+  ticketOverride: TicketBackend | null | undefined,
 ): AgentBackend | undefined {
-  return ticketOverride === 'host' ? 'host' : project;
+  return ticketOverride ?? project;
+}
+
+/** Whether one ticket's stored backend can be used by the session core. */
+export type TicketBackendUsability = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+
+/**
+ * Whether `core` can actually run on `value` (T1417): `host` always; `sbx`/`docker`
+ * only when `allowedBackends` lists it for the core; `ssh:<name>` only for an SSH
+ * core (`sshAllowed`, never `agy`, arch:AC-26) naming a `remotes.<name>` that is
+ * declared, and — for `mode: docker` — only the cores the remote image ships
+ * (`SSH_DOCKER_CORES`, arch:AC-68). A value that is not declared in `karst.yml` is
+ * REFUSED, never read as host: the launch fails closed with this reason
+ * (arch:AC-31) instead of silently ignoring an override.
+ */
+export function ticketBackendUsable(
+  core: string,
+  value: TicketBackend,
+  remotes: Readonly<Record<string, RemoteDef>> | undefined,
+): TicketBackendUsability {
+  if (value === 'host') return { ok: true };
+  if (value === 'sbx' || value === 'docker') {
+    return allowedBackends(core).includes(value) ? { ok: true } : { ok: false, reason: `${value} backend unsupported` };
+  }
+  const name = parseSshBackend(value);
+  if (name === undefined) return { ok: false, reason: 'ssh: no remote named' };
+  if (!sshAllowed(core)) return { ok: false, reason: 'ssh backend unsupported' };
+  const remote = remotes?.[name];
+  if (remote === undefined) return { ok: false, reason: `ssh: remote '${name}' is not in remotes` };
+  if (remote.mode === 'docker' && !(SSH_DOCKER_CORES as readonly string[]).includes(core)) {
+    return { ok: false, reason: `${core}: ssh docker mode supports only ${SSH_DOCKER_CORES.join(', ')}` };
+  }
+  return { ok: true };
+}
+
+/** The one full refusal text a launch and the ticket form both show (arch:AC-31). */
+export function ticketBackendUnusableReason(core: string, value: TicketBackend, why: string): string {
+  return `ticket backend ${value} not usable for ${core}: ${why}`;
+}
+
+/**
+ * `null` when the ticket backend is usable, else the full refusal text. Callers
+ * that only need "usable or the reason to show" use this one function, so the
+ * wording can never drift between the launch and the form.
+ */
+export function ticketBackendProblem(
+  core: string,
+  value: TicketBackend,
+  remotes: Readonly<Record<string, RemoteDef>> | undefined,
+): string | null {
+  const usable = ticketBackendUsable(core, value, remotes);
+  return usable.ok ? null : ticketBackendUnusableReason(core, value, usable.reason);
 }

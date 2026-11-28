@@ -10,6 +10,7 @@ import type { AgentProvider } from '../manifest/types.js';
 // registry pulls the launch adapters (and `node:child_process`) into every
 // consumer of this module — the edge `diagnostics/nonInterference.test.ts` bans.
 import { isKnownProvider } from '../agent/provider.js';
+import { parseTicketBackend, type TicketBackend } from '../agent/backendChoices.js';
 import { isTicketType, TICKET_TYPES, type TicketType } from './ticketTypes.js';
 import { slugifyTitleKey } from './titleKey.js';
 import { nowIso } from '../model/time.js';
@@ -69,8 +70,14 @@ export interface Ticket {
   agentProvider: AgentProvider | null;
   /** Per-ticket agent-preset override; `null` = inherit `manifest.defaultAgentPreset`. */
   agentPreset: string | null;
-  /** Per-ticket sandbox opt-OUT (v85): `'host'` runs on host; `null` follows `manifest.agentBackend`. Never opts INTO a backend. */
-  agentBackend?: 'host' | null;
+  /**
+   * Per-ticket backend override (v85, T1417): any backend the session core can
+   * use (`host`, `sbx`, `docker`, `ssh:<remote>`); `null` follows the project's
+   * `agentBackends` entry for the session core. Stored WITHOUT a core check — an
+   * override the (possibly later-changed) core cannot use fails closed to a
+   * prompted host launch (`ticketBackendUsable`, arch:AC-31).
+   */
+  agentBackend?: TicketBackend | null;
   /**
    * Agent core that minted `sessionId` (§5.3). A session id is private to the
    * CLI that created it, so this is what makes a resume provably safe; `null`
@@ -264,7 +271,7 @@ function rowToTicket(r: TicketRow): Ticket {
     effort: r.effort,
     agentProvider: isKnownProvider(r.agent_provider) ? r.agent_provider : null,
     agentPreset: r.agent_preset,
-    agentBackend: r.agent_backend === 'host' ? 'host' : null,
+    agentBackend: parseTicketBackend(r.agent_backend),
     sessionProvider: isKnownProvider(r.session_provider) ? r.session_provider : null,
     // Narrow on read too: the column is plain TEXT, and a value that predates a
     // vocabulary change must degrade to "inherit the default", never render.
@@ -640,8 +647,12 @@ export interface TicketFieldsPatch {
   agentProvider?: string;
   /** Per-ticket agent-preset name; empty string clears it back to inherit. */
   agentPreset?: string;
-  /** `'host'` opts this ticket out of the project's sandbox backend; empty string clears it back to inherit. Anything else throws: a ticket can never opt INTO a backend. */
-  agentBackend?: 'host' | '';
+  /**
+   * Any backend {@link TicketBackend} this ticket may select (`host`, `sbx`,
+   * `docker`, `ssh:<remote>`); empty string clears it back to the project's
+   * entry. Anything else throws: the value reaches the launch resolver.
+   */
+  agentBackend?: TicketBackend | '';
   /**
    * Conventional-commit type; empty string clears it back to inherit. Validated
    * against `TICKET_TYPES` here — the value reaches branch names and PR titles,
@@ -706,8 +717,12 @@ export function updateTicketFields(
     columns.agent_provider = patch.agentProvider === '' ? null : patch.agentProvider;
   }
   if (patch.agentBackend !== undefined) {
-    if (patch.agentBackend !== 'host' && patch.agentBackend !== '') {
-      throw new Error(`agentBackend override must be 'host' or empty, got '${String(patch.agentBackend)}'`);
+    // `parseTicketBackend` is the ONE validator (the row read and the ticket form
+    // use it too), so no text reaches the column that cannot be read back.
+    if (patch.agentBackend !== '' && parseTicketBackend(patch.agentBackend) === null) {
+      throw new Error(
+        `agentBackend override must be host, sbx, docker, ssh:<remote> or empty, got '${String(patch.agentBackend)}'`,
+      );
     }
     columns.agent_backend = patch.agentBackend === '' ? null : patch.agentBackend;
   }

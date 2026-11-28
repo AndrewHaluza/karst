@@ -172,7 +172,7 @@ export async function guardLaunchResume(input: ResumeGuardLaunch): Promise<strin
 
 import { backendForCore } from '../../agent/backendChoices.js';
 import { ticketBackendSetting } from '../../agent/effectiveBackend.js';
-import type { AgentBackends } from '../../agent/backendChoices.js';
+import type { AgentBackends, TicketBackend } from '../../agent/backendChoices.js';
 export const HOST_FALLBACK_RETRY = 'Retry';
 export const HOST_FALLBACK_HOST = 'Sync and remove sandbox, then run on host with a fresh session';
 
@@ -263,12 +263,12 @@ async function accountBlockChoice<T extends { readonly sandboxed: boolean }>(inp
   return ok ? { kind: 'launched', backend, freshSession: false } : { kind: 'cancelled' };
 }
 
-export function wantsSandboxBackend(backends: AgentBackends | undefined, core: string, override: 'host' | null | undefined): boolean {
+export function wantsSandboxBackend(backends: AgentBackends | undefined, core: string, override: TicketBackend | null | undefined): boolean {
   return (ticketBackendSetting(backendForCore(backends, core), override) ?? 'host') !== 'host';
 }
 
 /** The ticket resolves to the sbx backend (not host, not Docker): only these launches take the host-memory gate. */
-export function wantsSbxBackend(backends: AgentBackends | undefined, core: string, override: 'host' | null | undefined): boolean {
+export function wantsSbxBackend(backends: AgentBackends | undefined, core: string, override: TicketBackend | null | undefined): boolean {
   return ticketBackendSetting(backendForCore(backends, core), override) === 'sbx';
 }
 

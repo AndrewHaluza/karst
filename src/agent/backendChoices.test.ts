@@ -7,6 +7,7 @@ import {
   backendForCore,
   isSshBackend,
   parseSshBackend,
+  parseTicketBackend,
   selectedRemotes,
   selectedSandboxBackends,
   sshAllowed,
@@ -80,5 +81,41 @@ describe('backendChoices', () => {
     expect(wantedBackends(backends)).toEqual({ sbx: true, docker: false, ssh: true });
     expect(selectedSandboxBackends({ claude: 'host' })).toEqual([]);
     expect(selectedRemotes(undefined)).toEqual([]);
+  });
+});
+
+describe('parseTicketBackend', () => {
+  it('accepts every backend value the ticket form may store', () => {
+    expect(parseTicketBackend('host')).toBe('host');
+    expect(parseTicketBackend('sbx')).toBe('sbx');
+    expect(parseTicketBackend('docker')).toBe('docker');
+    expect(parseTicketBackend('ssh:devbox')).toBe('ssh:devbox');
+    expect(parseTicketBackend('ssh:a')).toBe('ssh:a');
+    expect(parseTicketBackend('ssh:dev-2')).toBe('ssh:dev-2');
+  });
+
+  it('accepts a remote name of exactly the 31-character limit, refuses one character more', () => {
+    const longest = `ssh:${'a'.repeat(31)}`;
+    expect(parseTicketBackend(longest)).toBe(longest);
+    expect(parseTicketBackend(`ssh:${'a'.repeat(32)}`)).toBeNull();
+  });
+
+  it('refuses text that is not one of the four values', () => {
+    expect(parseTicketBackend('ssh:')).toBeNull();
+    expect(parseTicketBackend('ssh:Bad Name')).toBeNull();
+    expect(parseTicketBackend('ssh:-devbox')).toBeNull();
+    expect(parseTicketBackend('ssh:dev_box')).toBeNull();
+    expect(parseTicketBackend('SSH:devbox')).toBeNull();
+    expect(parseTicketBackend('ssh:devbox ')).toBeNull();
+    expect(parseTicketBackend('foo')).toBeNull();
+    expect(parseTicketBackend('Host')).toBeNull();
+    expect(parseTicketBackend('')).toBeNull();
+  });
+
+  it('refuses a non-string, so a hand-edited row reads as inherit', () => {
+    expect(parseTicketBackend(undefined)).toBeNull();
+    expect(parseTicketBackend(null)).toBeNull();
+    expect(parseTicketBackend(7)).toBeNull();
+    expect(parseTicketBackend({ backend: 'host' })).toBeNull();
   });
 });

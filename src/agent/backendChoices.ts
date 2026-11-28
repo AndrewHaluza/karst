@@ -7,6 +7,37 @@ import { DOCKER_CORES, SBX_CORES, SSH_CORES } from './sandboxCores.js';
 
 export type CoreBackend = 'host' | 'sbx' | 'docker' | `ssh:${string}`;
 
+/**
+ * The backend ONE ticket stores (`tickets.agent_backend`, T1417): any backend the
+ * session core can use, not just the host opt-out. Same vocabulary as
+ * `CoreBackend`; `ssh:<name>` names a `remotes.<name>` target.
+ */
+export type TicketBackend = CoreBackend;
+
+/**
+ * The remote-name grammar of `remotes.<name>` (`manifest/schema.ts` owns its
+ * validation; this is the same source text, so a stored backend always names a
+ * name the manifest accepts).
+ */
+const REMOTE_NAME_SOURCE = '[a-z0-9][a-z0-9-]{0,30}';
+
+/**
+ * The ONE accepted text form of a per-ticket backend: the store's write check,
+ * the row read and the ticket-form message parser all use it, so a value can
+ * never be stored that the form would not send back.
+ */
+export const TICKET_BACKEND_PATTERN = new RegExp(`^(host|sbx|docker|ssh:${REMOTE_NAME_SOURCE})$`);
+
+/** A stored per-ticket backend, or `null` when the text is not a known value (→ inherit the project, T1417). */
+export function parseTicketBackend(value: unknown): TicketBackend | null {
+  if (typeof value !== 'string' || !TICKET_BACKEND_PATTERN.test(value)) return null;
+  if (value === 'host' || value === 'sbx' || value === 'docker') return value;
+  // The pattern admits nothing else here, so the rest is an `ssh:<name>` with the
+  // remote-name grammar already checked.
+  const backend: TicketBackend = `ssh:${value.slice('ssh:'.length)}`;
+  return backend;
+}
+
 /** Every core a backend can be chosen for; agy is host only until it gets a sandbox (arch:AC-31). */
 export const BACKEND_CORES = ['claude', 'codex', 'opencode', 'opencode2', 'agy'] as const;
 export type BackendCore = (typeof BACKEND_CORES)[number];

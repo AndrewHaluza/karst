@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   base_refs         TEXT,                 -- v48: JSON object of per-repo base branch overrides
   base_shas         TEXT,                 -- v80: JSON object of per-repo base commit shas
   session_launch_id TEXT,                 -- v86: launch generation that bound session_id; NULL = unknown (pre-v86)
-  agent_backend     TEXT,                 -- v85: NULL = project agentBackend; 'host' = opt OUT of the sandbox backend
+  agent_backend     TEXT,                 -- v85: per-ticket backend 'host'|'sbx'|'docker'|'ssh:<name>' (T1417); NULL = the project's agentBackends entry
   placement_backend TEXT,                 -- v88: recorded placement 'host'|'sbx'|'docker'; NULL = not recorded (arch:AC-32)
   placement_core    TEXT,                 -- v88: core the placement was resolved for
   placement_sandbox TEXT,                 -- v88: sandbox name (sbx/docker only)

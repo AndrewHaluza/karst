@@ -1,5 +1,5 @@
 import type { AgentBackend } from '../../manifest/types.js';
-import { isSshBackend } from '../../agent/backendChoices.js';
+import { isSshBackend, type TicketBackend } from '../../agent/backendChoices.js';
 import { DOCKER_CORES, SBX_CORES } from '../../agent/sandboxCores.js';
 import type { TicketPlacement } from '../../store/placement.js';
 
@@ -25,7 +25,7 @@ export interface DashboardSandboxView {
 
 export interface SandboxViewInput {
   readonly project?: AgentBackend | 'ssh' | undefined;
-  readonly ticketOverride: 'host' | null | undefined;
+  readonly ticketOverride: TicketBackend | null | undefined;
   readonly core: string;
   /** The last refused sync was a host rewrite (rebase/amend). */
   readonly rewritten?: boolean;

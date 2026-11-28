@@ -2,7 +2,7 @@ import { recordClonedWorktree } from '../../agent/clonedWorktree.js';
 import type { SandboxMemoryConfig } from '../../agent/docker/dockerMemory.js';
 import type { SandboxLimitsConfig } from '../../agent/sbx/sbxLimits.js';
 import { disposeFailures } from '../../agent/disposeResult.js';
-import { backendCoreKey, backendForCore, type AgentBackends } from '../../agent/backendChoices.js';
+import { backendCoreKey, backendForCore, type AgentBackends, type TicketBackend } from '../../agent/backendChoices.js';
 import { accountForLaunch } from '../../agent/accounts/registry.js';
 import { resolveBackend, type ResolveBackendInput, type ResolvedBackend } from '../../agent/backendResolver.js';
 import { ticketBackendSetting } from '../../agent/effectiveBackend.js';
@@ -32,8 +32,8 @@ export { createTicketSandboxBindings, withSandboxSpin } from './sandboxTicketOps
 
 export interface BackendSessionInput {
   readonly backends: AgentBackends | undefined;
-  /** The ticket's opt-out (`tickets.agent_backend`); it can only select host, never a backend. */
-  readonly ticketOverride?: 'host' | null;
+  /** The ticket's own backend (`tickets.agent_backend`, T1417): wins over the project entry; see `ticketBackendSetting`. */
+  readonly ticketOverride?: TicketBackend | null;
   /** Shown to the user when a chosen sandbox backend fell back to a prompted host session. */
   readonly warn?: (message: string) => void;
   readonly core: string;

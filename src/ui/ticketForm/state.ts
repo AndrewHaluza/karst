@@ -643,7 +643,7 @@ export function buildTicketFormState(
     selectedAgentPreset: ticket.agentPreset ?? null,
     agentBackends: { ...manifest.agentBackends },
     presetCores,
-    selectedBackend: ticket.agentBackend ?? null,
+    selectedBackend: ticket.agentBackend === 'host' ? 'host' : null,
     ticketTypes: [...TICKET_TYPES],
     selectedType: ticket.type ?? null,
     defaultType: resolveTicketType({ type: null }, manifest.conventions),
