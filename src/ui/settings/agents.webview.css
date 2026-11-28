@@ -758,6 +758,9 @@
    form grammar, so they stack at the 699px container tier (@ui:RD-TIERS,
    @ui:UI-R43). */
 #section-agents .remotes-panel { container: remotes-tab / inline-size; }
+/* A short value token in the description moves to the next line whole; a split
+   inline box overlaps its sibling token at the 320 px tier. */
+#section-agents .remotes-panel .section-desc code { white-space: nowrap; }
 #section-agents .remotes-table { display: flex; flex-direction: column; gap: var(--k-space-4); }
 #section-agents .remotes-row {
   border: var(--k-border-w) solid var(--vscode-panel-border, var(--k-border));
