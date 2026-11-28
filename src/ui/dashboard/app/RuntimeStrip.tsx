@@ -59,9 +59,10 @@ function secondaryText(sandbox: DashboardSandboxView): { readonly text: string; 
     return { text: `${protectedRun ? 'protected' : 'unprotected'} · worktree`, tone: protectedRun ? 'ok' : 'warn' };
   }
   if (sandbox.ssh !== undefined) {
-    // A direct remote reads prompted: it is a placement, not a sandbox (`arch:AC-67`).
+    // A direct remote reads prompted: it is a placement, not a sandbox (`arch:AC-67`). The network is in the
+    // details only: the third token clips the row at 480 px (UI-R43).
     const mode = sshModeText(sandbox.ssh.mode);
-    return { text: `${mode} · ${WORKSPACE_TEXT[sandbox.workspace]} · ${networkText(sandbox.network)}`.toLowerCase(), tone: sandbox.ssh.mode === 'docker' ? 'ok' : 'warn' };
+    return { text: `${mode} · ${WORKSPACE_TEXT[sandbox.workspace]}`.toLowerCase(), tone: sandbox.ssh.mode === 'docker' ? 'ok' : 'warn' };
   }
   return { text: `${WORKSPACE_TEXT[sandbox.workspace]} · ${networkText(sandbox.network)}`.toLowerCase(), tone: null };
 }

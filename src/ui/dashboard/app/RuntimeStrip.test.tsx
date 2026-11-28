@@ -169,14 +169,17 @@ describe('RuntimeStrip — ssh remote (D825)', () => {
   it('shows ssh · <remote> and the mode in the sandbox dropdown', () => {
     strip(ssh('direct'));
     expect(sandboxBtn().textContent).toContain('ssh · devbox');
-    expect(sandboxBtn().textContent).toContain('prompted · isolated git clone · none enforced');
+    // The strip row reads mode and workspace, like a host row; the network fact is in the details (fits at 480 px).
+    expect(sandboxBtn().querySelector('.rs-sub--sandbox')!.textContent).toBe('prompted · isolated git clone');
+    expect(document.querySelector('.rs-pop--sandbox')!.textContent).toContain('None enforced');
     expect(sandboxBtn().querySelector('.rs-sub--warn')).toBeTruthy();
     expect(sandboxBtn().querySelector('[data-icon="device-desktop"]')).toBeTruthy();
   });
 
   it('reads sandboxed for a docker remote', () => {
     strip(ssh('docker'));
-    expect(sandboxBtn().textContent).toContain('sandboxed · isolated git clone · allowlist proxy');
+    expect(sandboxBtn().querySelector('.rs-sub--sandbox')!.textContent).toBe('sandboxed · isolated git clone');
+    expect(document.querySelector('.rs-pop--sandbox')!.textContent).toContain('Allowlist proxy');
     expect(sandboxBtn().querySelector('.rs-sub--ok')).toBeTruthy();
     expect(sandboxBtn().querySelector('[data-icon="box"]')).toBeTruthy();
   });
