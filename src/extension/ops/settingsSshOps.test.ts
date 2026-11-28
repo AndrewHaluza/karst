@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RemoteDef } from '../../manifest/types.js';
+import { sshControlDir } from '../../agent/ssh/sshControlDir.js';
 import { settingsSshBindings, type SettingsSshDeps } from './settingsSshOps.js';
 
 const DEF = { host: 'vm.example', user: 'dev', mode: 'direct' } as unknown as RemoteDef;
@@ -37,6 +38,13 @@ describe('settingsSshBindings', () => {
     await settingsSshBindings(d).probeBackends({ sbx: true, docker: false, ssh: false }, {}, undefined);
     const targets = vi.mocked(d.probe!).mock.calls[0]![2]!;
     expect('backends' in targets).toBe(false);
+  });
+
+  it('uses the shared ssh control dir when no seam is given', async () => {
+    const rest = deps({ controlDir: undefined });
+    await settingsSshBindings(rest).probeBackends({ sbx: false, docker: false, ssh: true }, {}, undefined);
+    const targets = vi.mocked(rest.probe!).mock.calls[0]![2]!;
+    expect(targets.controlDir).toBe(sshControlDir());
   });
 
   it('confirms a declared remote through the shared trust step', async () => {
