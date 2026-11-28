@@ -13,7 +13,7 @@ export const ENVIRONMENT_SIGNATURE_PREFIX = 'environment signature:';
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
-const SIGNATURES: readonly { pattern: RegExp; reason: string }[] = [
+const SIGNATURES: readonly { pattern: RegExp; reason: string; unless?: RegExp }[] = [
   { pattern: /exceeded the test timeout/i, reason: 'a gate or test timeout' },
   { pattern: /timed out waiting \d+\s*ms from config\.webServer|webServer.{0,40}time(?:d )?out/i, reason: 'a gate or test timeout' },
   // Scoped to the fixture step and to a spawnSync call: a bare ETIMEDOUT can sit in a test title.
@@ -22,7 +22,10 @@ const SIGNATURES: readonly { pattern: RegExp; reason: string }[] = [
   // Before the parse line: a suite-level FAIL has no test id, so both lines print and the port window is the cause.
   { pattern: /no free window of/i, reason: 'no free port window' },
   { pattern: /base check skipped: some vitest failures are not parseable/i, reason: 'the base check could not parse the vitest failures' },
-  { pattern: /not (?:a )?screenshot mismatch/i, reason: 'a failure that is not a screenshot mismatch' },
+  // The line names every failure that is not a screenshot, which includes the layout ledger
+  // verdict test: a NEW or STALE ledger entry is a deterministic ticket failure, so a run that
+  // includes it never passes on a re-run (T1423).
+  { pattern: /not (?:a )?screenshot mismatch/i, reason: 'a failure that is not a screenshot mismatch', unless: /layout ledger verdict/i },
   // A run above the base-check cap names too many screenshots for a per-screenshot base
   // check; it is a ticket failure that needs the agent, never an environment fault (T1325).
 ];
@@ -56,7 +59,10 @@ const GATE_TIMEOUT_REASON = 'the gate timed out with no failing test or screensh
 /** The reason a failed gate's output looks like an environment fault, or null. */
 export function environmentSignature(_gateName: string, output: string): string | null {
   const plain = output.replace(ANSI_RE, '');
-  for (const { pattern, reason } of SIGNATURES) if (pattern.test(plain)) return reason;
+  for (const { pattern, reason, unless } of SIGNATURES) {
+    if (unless?.test(plain)) continue;
+    if (pattern.test(plain)) return reason;
+  }
   // A timeout after a real mismatch or a failing test is a ticket failure that needs the agent.
   if (GATE_TIMEOUT_RE.test(plain) && !holdsRealFailure(plain)) return GATE_TIMEOUT_REASON;
   return null;

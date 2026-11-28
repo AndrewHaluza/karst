@@ -13,6 +13,7 @@ describe('environmentSignature', () => {
     ['an unparseable base check', 'test:unit', 'base check skipped: some vitest failures are not parseable test ids', 'the base check could not parse the vitest failures'],
     ['a non-screenshot failure', 'visual', '1 failure is not a screenshot mismatch: [layout] layout.teardown', 'a failure that is not a screenshot mismatch'],
     ['plural non-screenshot failures', 'visual', '3 failures are not screenshot mismatches: x', 'a failure that is not a screenshot mismatch'],
+    ['a non-screenshot failure that is a Playwright test timeout', 'visual', '1 failure is not a screenshot mismatch: [dark] pages — Test timeout of 30000ms exceeded.', 'a failure that is not a screenshot mismatch'],
     ['the port window', 'test:integration', 'no free window of 4 ports in [4100, 4200]', 'no free port window'],
     ['a fixture spawn timeout', 'visual', '[WebServer] Failed to generate fixtures: Command failed: spawnSync /bin/sh ETIMEDOUT', 'a gate or test timeout'],
     ['a fixture spawn timeout with ANSI codes', 'visual', '\u001b[2m[WebServer]\u001b[22m Failed to generate fixtures: spawnSync /bin/sh ETIMEDOUT', 'a gate or test timeout'],
@@ -27,6 +28,30 @@ describe('environmentSignature', () => {
     // the re-record rule and the host spends no re-run on the same head.
     expect(environmentSignature('visual', '92 screenshots fail (cap 40): too many for a per-screenshot base check; the base was not checked')).toBeNull();
     expect(environmentSignature('visual', 'flake re-run skipped: 41 screenshots fail (cap 40), a real break')).toBeNull();
+  });
+
+  it('returns null for a layout ledger verdict failure', () => {
+    // T1423: the ledger verdict is a deterministic assertion (a NEW or STALE entry), so a re-run
+    // gives the same result and the host must not spend one before the fix brief.
+    expect(
+      environmentSignature('visual', '1 failure is not a screenshot mismatch: [layout-teardown] layout ledger verdict — Error: 1 NEW layout failure(s): x'),
+    ).toBeNull();
+  });
+
+  it('returns null for a mixed run that has a timeout and a layout ledger verdict', () => {
+    const output = [
+      '2 failures are not screenshot mismatches: [dark] pages — Test timeout of 30000ms exceeded.; [layout-teardown] layout ledger verdict — Error: 1 NEW layout failure(s): x',
+    ].join('\n');
+    expect(environmentSignature('visual', output)).toBeNull();
+  });
+
+  it('returns null for the stored-summary shape of the T1415 layout ledger run', () => {
+    const output = [
+      '1 failure is not a screenshot mismatch: [layout-teardown] layout ledger verdict — Error: 1 NEW layout failure(s): x',
+      '1 failed',
+      '[layout-teardown] › tests/visual/layout.teardown.ts:105:1 › layout ledger verdict',
+    ].join('\n');
+    expect(environmentSignature('visual', output)).toBeNull();
   });
 
   it('returns null for a visual ticket break line', () => {
