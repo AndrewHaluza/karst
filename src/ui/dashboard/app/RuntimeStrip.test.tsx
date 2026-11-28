@@ -137,7 +137,6 @@ describe('RuntimeStrip — layout', () => {
     const sub = sandboxBtn().querySelector<HTMLElement>('.rs-sub--sandbox')!;
     expect(sub.textContent).toBe('unprotected · worktree');
     expect(sub.title).toBe('unprotected · worktree');
-    expect(sub.getAttribute('aria-label')).toBe('unprotected · worktree');
   });
 
   it('hides the actions when the sandbox has none', () => {

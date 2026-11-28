@@ -153,7 +153,7 @@ import {
   type RecoveryCandidate,
 } from './ui/sessionRecovery.js';
 import { resolveAdapter } from './agent/registry.js';
-import { probeBackends, dockerKillContext } from './agent/backendProbe.js';
+import { dockerKillContext } from './agent/backendProbe.js';
 import { resolveInstallToken } from './extension/ops/approachGithubToken.js';
 import { installProbeRecorder, registerProbeCommand } from './uatHost/probe/vscodeProbe.js';
 import { resolveLaunchIdentity, resolveTicketProvider } from './agent/launchIdentity.js';
@@ -360,7 +360,7 @@ import { isRemoteTrusted, readRemoteTrust } from './agent/ssh/remoteTrust.js';
 import { readExistingInstallId, readOrCreateInstallId } from './agent/ssh/sshNames.js';
 import type { SshRunnerDeps } from './extension/ops/sshRunnerFor.js';
 import { NODE_SSH_PROCESS } from './agent/ssh/sshProcess.js';
-import { sshControlDir } from './agent/ssh/sshControlDir.js';
+import { settingsSshBindings } from './extension/ops/settingsSshOps.js';
 import { createTunnelDeps, windowTunnelRegistry } from './agent/ssh/sshTunnels.js';
 import { hasRunningSandboxService, sshTunnelReattachTickets } from './extension/ops/sshTunnelReattach.js';
 import { confirmRemoteTrust, sshRemoteFor } from './extension/ops/sshTrustOps.js';
@@ -2506,29 +2506,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return true;
       },
       clearToken: (): Promise<void> => clearToken(context),
-      // The ssh half runs trust first: only a declared, confirmed remote gets
-      // an ssh connection; the control dir is the one every ssh step uses.
-      probeBackends: (want, remotes, backends) =>
-        probeBackends(want, (m) => logger.debug(m), {
-          remotes,
-          trustDir: storageDir,
-          controlDir: sshControlDir(),
-          ...(backends ? { backends } : {}),
-        }),
-      // The Settings row's confirm uses the SAME trust record and the SAME
-      // modal as a launch (D553): a remote is confirmed once, not per surface.
-      confirmRemoteTrust: async (name) => {
-        const def = currentManifest()?.remotes?.[name];
-        if (def === undefined) return false;
-        return confirmRemoteTrust(
-          {
-            storageDir,
-            confirm: async (message, detail) => (await ask.warn(message, { modal: true, detail }, 'Allow')) === 'Allow',
-            warn: (m) => logger.warn(m),
-          },
-          { name, def },
-        );
-      },
+      ...settingsSshBindings({ storageDir, remotes: () => currentManifest()?.remotes, debug: (m) => logger.debug(m), warn: (m) => logger.warn(m),
+        confirm: async (message, detail) => (await ask.warn(message, { modal: true, detail }, 'Allow')) === 'Allow' }),
       hasToken: (): Promise<boolean> => hasToken(context),
       // Native folder picker for a repository's repoPath (§ settings). No
       // validation here — whatever the user picks is just text in the field,

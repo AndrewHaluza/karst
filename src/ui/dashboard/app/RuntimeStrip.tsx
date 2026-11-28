@@ -346,7 +346,6 @@ export const RuntimeStrip = memo(function RuntimeStrip() {
               <span
                 className={secondary.tone ? `rs-sub rs-sub--sandbox rs-sub--${secondary.tone}` : 'rs-sub rs-sub--sandbox'}
                 title={secondary.text}
-                aria-label={secondary.text}
               >{secondary.text}</span>
               <Icon name="chevron-down" />
             </button>

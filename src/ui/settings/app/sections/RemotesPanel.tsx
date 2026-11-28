@@ -106,7 +106,7 @@ export function RemotesPanel() {
         <div>
           <div className="section-title">SSH remotes</div>
           <div className="section-desc">
-            Named Linux targets. A core set to <code>ssh: &lt;name&gt;</code> runs there: prompted in{' '}
+            Named Linux targets. A core set to <code>ssh:&lt;name&gt;</code> runs there: prompted in{' '}
             <code>direct</code> mode, sandboxed in <code>docker</code> mode. Save the tab to write the change.
           </div>
         </div>
