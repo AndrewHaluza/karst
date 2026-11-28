@@ -37,6 +37,18 @@ describe('classifyPath', () => {
   ])('%s forces a full run', (path) => expect(classifyPath(path).kind).toBe('full'));
 });
 
+describe('classifyPath full triggers', () => {
+  it.each([
+    ['package.json', 'dependency'],
+    ['pnpm-lock.yaml', 'dependency'],
+    ['tsconfig.json', 'config'],
+    ['vitest.config.ts', 'config'],
+    ['scripts/vitest-setup.mjs', 'setup'],
+    ['tools/x.sh', 'outside-src'],
+    ['src/ui/x.css', 'non-code'],
+  ])('%s has trigger %s', (path, trigger) => expect(classifyPath(path)).toMatchObject({ kind: 'full', trigger }));
+});
+
 const PNG = 'tests/visual/__baselines__/dark/usage--loading.png';
 
 describe('baseline PNG', () => {
@@ -93,6 +105,50 @@ describe('planScope', () => {
   );
   it('keeps a full verdict even when other paths are code', () => {
     expect(plan({ delta: [{ status: 'M', path: 'src/a.ts' }, { status: 'M', path: 'package.json' }] }).kind).toBe('full');
+  });
+});
+
+describe('planScope on a base-moved merged tree', () => {
+  const TICKET = ['src/a.ts'];
+  const merged = (over = {}) => plan({ ticketPaths: TICKET, ...over });
+  it('keeps the ticket code path and relates a base-delta non-code path', () => {
+    expect(merged({ delta: [{ status: 'M', path: 'src/a.ts' }, { status: 'M', path: 'src/ui/x.css' }] })).toMatchObject({
+      kind: 'scoped',
+      paths: ['src/a.ts', 'src/ui/x.css'],
+    });
+  });
+  it('stays full for a non-code path in the ticket diff', () => {
+    expect(merged({ ticketPaths: ['src/ui/x.css'], delta: [{ status: 'M', path: 'src/ui/x.css' }] })).toEqual({
+      kind: 'full',
+      reason: 'src/ui/x.css changed (non-code file under src)',
+    });
+  });
+  it.each([
+    ['deleted', { status: 'D', path: 'src/old.ts' }],
+    ['renamed', { status: 'R100', path: 'src/renamed.ts' }],
+  ])('skips a base-delta %s path', (_name, entry) => {
+    expect(merged({ delta: [{ status: 'M', path: 'src/a.ts' }, entry] })).toMatchObject({ kind: 'scoped', paths: ['src/a.ts'] });
+  });
+  it.each([
+    ['outside src', { status: 'M', path: 'scripts/verify-build.mjs' }],
+    ['non-code under src', { status: 'M', path: 'src/ui/x.css' }],
+  ])('relates a base-delta path %s', (_name, entry) => {
+    expect(merged({ delta: [entry] })).toMatchObject({ kind: 'scoped', paths: [entry.path] });
+  });
+  it.each([
+    ['package.json', 'package.json changed (dependency file)'],
+    ['tsconfig.json', 'tsconfig.json changed (test or type config)'],
+    ['scripts/vitest-setup.mjs', 'scripts/vitest-setup.mjs changed (test setup)'],
+  ])('stays full for a base-delta %s', (path, reason) => {
+    expect(merged({ delta: [{ status: 'M', path }] })).toEqual({ kind: 'full', reason });
+  });
+  it('stays full when the ticket diff deletes a file', () => {
+    expect(merged({ ticketPaths: ['src/old.ts'], delta: [{ status: 'D', path: 'src/old.ts' }] }).reason).toContain('was deleted or renamed');
+  });
+  it('keeps every rule when ticketPaths is undefined', () => {
+    expect(plan({ ticketPaths: undefined })).toEqual(plan());
+    expect(plan({ ticketPaths: undefined, delta: [{ status: 'M', path: 'src/ui/x.css' }] }).reason).toContain('non-code file under src');
+    expect(plan({ ticketPaths: undefined, delta: [{ status: 'D', path: 'src/old.ts' }] }).reason).toContain('deleted or renamed');
   });
 });
 

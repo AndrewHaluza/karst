@@ -349,6 +349,28 @@ describe('vitestGate under a stale local develop', () => {
     expect(second).not.toContain('full: the merge base moved');
   }, 240_000);
 
+  it('plans the ticket delta when the base moves with a non-code path only', () => {
+    const s = setupStaleBase();
+    expect(out(gate({ KARST_BASE_REF: s, KARST_MERGED_BASE_SHA: s }))).toContain('full: no earlier run');
+    // The base moves with a CSS change only; the merged tree then gets the seeded state with the new base.
+    git('checkout', '-q', 'develop');
+    expect(git('reset', '-q', '--hard', 'refs/remotes/origin/develop').status).toBe(0);
+    put('src/ui/x.css', 'body {}\n');
+    commit('base css');
+    const moved = git('rev-parse', 'HEAD').stdout.trim();
+    git('update-ref', 'refs/remotes/origin/develop', moved);
+    git('checkout', '-q', 'ticket');
+    expect(git(...IDS, 'merge', '-q', '--no-edit', moved).status).toBe(0);
+    const state = join(dir, '.git', 'karst-gate-state');
+    for (const name of readdirSync(state)) {
+      const file = join(state, name);
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), base: moved }));
+    }
+    const second = out(gate({ KARST_BASE_REF: moved, KARST_MERGED_BASE_SHA: moved }));
+    expect(second).toMatch(/: \d+ files, delta since [0-9a-f]{12}/);
+    expect(second).not.toContain('non-code file under src');
+  }, 240_000);
+
   it('runs in full when the gate gets the stale branch name (the bug the sha avoids)', () => {
     const s = setupStaleBase();
     expect(out(gate({ KARST_BASE_REF: s, KARST_MERGED_BASE_SHA: s }))).toContain('full: no earlier run');
