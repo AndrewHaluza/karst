@@ -653,6 +653,13 @@ export type ProcessEvidenceView =
       total?: number;
       repos?: readonly CommitRepoView[];
       overflow?: EvidenceRow;
+      /**
+       * How many leading `rows` the webview draws BEFORE the recorded commit
+       * grid. The ship preview prepends its "will" rows to a process that may
+       * also carry the previous run's grid (`arch:SHIP-PREVIEW`); absent → the
+       * grid owns the body, as it always has.
+       */
+      leadRows?: number;
     }
   | {
       kind: 'prs';
@@ -661,6 +668,8 @@ export type ProcessEvidenceView =
       merged: number;
       branches?: readonly PrBranchView[];
       overflow?: EvidenceRow;
+      /** How many leading `rows` the webview draws BEFORE the recorded PR paths (see `commits.leadRows`). */
+      leadRows?: number;
     }
   | {
       kind: 'receipt';
@@ -691,6 +700,25 @@ export const EVIDENCE_KINDS: readonly ProcessEvidenceView['kind'][] = [
 
 /** The closed entry kinds of the graph ledger. */
 export type GraphLedgerEntryKind = 'planner' | 'node' | 'deferred';
+
+/** One `label → value` fact of a graph node's details card (UI-R31: the host
+ *  words it, the webview presents it). */
+export interface GraphNodeCardFact {
+  label: string;
+  value: string;
+}
+
+/**
+ * A graph node's details card: the title and ordered facts the webview shows
+ * on hover or focus. Every string is host-formatted and already sanitized and
+ * bounded (`sanitizeGraphText`); the webview renders `facts` in this order and
+ * adds nothing — no labels, no separators, no derived words.
+ */
+export interface GraphNodeCard {
+  /** The node's title (the canonical graph's `label`); absent when it has none. */
+  title?: string;
+  facts: readonly GraphNodeCardFact[];
+}
 
 /**
  * One entry of the graph process's chronological ledger — a planner run, a
@@ -733,6 +761,13 @@ export interface GraphNodeListRow {
   age?: string;
   outcome?: string;
   reason?: string;
+  /**
+   * The node's details card — node entries only, host-formatted and sanitized:
+   * the webview renders `facts` in order and adds nothing. Present on a node
+   * entry even when it has no facts, so a future card surface never has to
+   * invent one.
+   */
+  card?: GraphNodeCard;
   /** The node row's single control (open/discard/edit-override), if any. */
   action?: TypedInsideAction;
 }
@@ -745,6 +780,13 @@ export interface GraphDagChip {
   displayStatus: InsideStatus;
   /** Short state copy — `running 10m`, `deferred`, `pending`. */
   state: string;
+  /**
+   * The details card of the latest node ledger entry (host-formatted and
+   * sanitized, exactly as the node row carries it); absent on the planner chip
+   * and on a node with no run. The webview renders the facts in order and adds
+   * nothing.
+   */
+  card?: GraphNodeCard;
 }
 
 /**
@@ -845,6 +887,15 @@ export interface InsideProcessView {
    * availability (UI-R31). Absent → no console entry.
    */
   console?: boolean;
+  /**
+   * The rows this process carries are the preview of what the run WILL do
+   * (the ship `confirm`/`retry` slot, `arch:SHIP-PREVIEW`): the reader must
+   * see them before pressing Confirm, so the ledger opens the process on its
+   * first render. Structural, not prose — the webview never parses a row to
+   * decide this. Absent → the default-open kinds and the running status rule
+   * alone decide.
+   */
+  openByDefault?: true;
   /**
    * The repository scope control for a findings body: every repository the
    * process's findings name (computed from the UNFILTERED batch, so the

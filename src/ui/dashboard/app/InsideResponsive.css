@@ -13,8 +13,6 @@
 /* Narrow (400-699). Row one never wraps: glyph, name, detail (ellipsis), duration, chevron. Identity, the Sigma pill and
    the row action share ONE second line of the same row. The start time drops (the duration cell titles it). */
 @container (max-width: 699px){
-  #inside .sp-row{grid-template-columns:minmax(0,1fr);gap:var(--k-border-w)}
-  #inside .sp-label{text-transform:none}
   #inside .inside{margin-left:var(--k-space-2);margin-right:var(--k-space-2)}
   #inside .inside-head{grid-template-columns:minmax(0,auto) minmax(0,1fr);padding:var(--p-s1) var(--p-s3)}
   /* has-actions outranks the rule above: keep the menu in its own track on row one. */
@@ -28,6 +26,9 @@
   #inside .inside-head.has-autofix.has-actions .stageMenuWrap{grid-column:4;grid-row:1}
   /* N2: the time sits under the title, on its own line; it wraps rather than pushing the card wider. */
   #inside .inside-meta{grid-column:1/-1;min-width:0;white-space:normal;overflow-wrap:anywhere}
+  /* The ship preview's clock + Refresh share that line when the ship slot waits (`.inside-tail` is the grid item). */
+  #inside .inside-tail{grid-column:1/-1;flex-wrap:wrap;min-width:0}
+  #inside .ship-preview-meta{white-space:normal;overflow-wrap:anywhere}
   #inside .op summary,#inside .op-static{grid-template-columns:20px minmax(78px,110px) minmax(0,1fr) var(--inside-dur-w) 16px;
     padding-left:var(--p-s2);padding-right:var(--p-s2)}
   #inside .op summary>:not(.op-tail),#inside .op-static>:not(.op-tail){grid-row:1}
@@ -100,7 +101,7 @@
      narrows that track, and the `override model,effort` badge (105 px) is wider than the 81 px
      track it lands in at 399/400. Every fact stays inside the bordered box (T1361). */
   #inside .graph-node-detail>*{min-width:0}
-  #inside .graph-node-visit,#inside .graph-node-age,#inside .graph-node-override{white-space:normal;overflow-wrap:anywhere}
+  #inside .graph-node-age,#inside .graph-node-override{white-space:normal;overflow-wrap:anywhere}
 }
   /* Tight (<=399) down to 320: chrome thins, nothing is hidden. The status and the name never drop (handoff §10). Every
    agent core is icon-only (UI-R10c tight exception: aria-label = the core name, tooltip = core · model), and only the
