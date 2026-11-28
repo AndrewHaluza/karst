@@ -54,6 +54,48 @@ describe('environmentSignature', () => {
     expect(environmentSignature('visual', output)).toBeNull();
   });
 
+  it('keeps the timeout signature when the ledger verdict test passed in the list output', () => {
+    const output = [
+      '  ✘  12 [dark] › tests/visual/pages.spec.ts:20:1 › pages (30.0s)',
+      '  ✓  40 [layout-teardown] › tests/visual/layout.teardown.ts:105:1 › layout ledger verdict (15ms)',
+      '  1 failed',
+      '    [dark] › tests/visual/pages.spec.ts:20:1 › pages',
+      '  39 passed (2.1m)',
+      '1 failure is not a screenshot mismatch: [dark] pages — Test timeout of 30000ms exceeded.',
+    ].join('\n');
+    expect(environmentSignature('visual', output)).toBe('a failure that is not a screenshot mismatch');
+  });
+
+  it('returns null when a failed ledger verdict list line is past the names of the base-check line', () => {
+    const output = [
+      '  ✘  40 [layout-teardown] › tests/visual/layout.teardown.ts:105:1 › layout ledger verdict (15ms)',
+      '6 failures are not screenshot mismatches: [dark] a — Test timeout of 30000ms exceeded.; +1 more',
+    ].join('\n');
+    expect(environmentSignature('visual', output)).toBeNull();
+  });
+
+  it('returns null when the failed summary block names the ledger verdict', () => {
+    const output = [
+      '  2 failed',
+      '    [dark] › tests/visual/pages.spec.ts:20:1 › pages',
+      '    [layout-teardown] › tests/visual/layout.teardown.ts:105:1 › layout ledger verdict',
+      '  39 passed (2.1m)',
+      '6 failures are not screenshot mismatches: [dark] a — Test timeout of 30000ms exceeded.; +1 more',
+    ].join('\n');
+    expect(environmentSignature('visual', output)).toBeNull();
+  });
+
+  it('keeps the timeout signature when the ledger verdict is only in a flaky summary block', () => {
+    const output = [
+      '  1 failed',
+      '    [dark] › tests/visual/pages.spec.ts:20:1 › pages',
+      '  1 flaky',
+      '    [layout-teardown] › tests/visual/layout.teardown.ts:105:1 › layout ledger verdict',
+      '1 failure is not a screenshot mismatch: [dark] pages — Test timeout of 30000ms exceeded.',
+    ].join('\n');
+    expect(environmentSignature('visual', output)).toBe('a failure that is not a screenshot mismatch');
+  });
+
   it('returns null for a visual ticket break line', () => {
     expect(environmentSignature('visual', 'ticket breaks (pass at the base, fail here) — 1:\n  - settings-a')).toBeNull();
   });
