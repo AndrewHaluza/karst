@@ -266,6 +266,58 @@ describe('leaseClaimSlot arrival order', () => {
     await lease.release();
   });
 
+  it('leaves a file that is not a whole queue entry (a temp file mid-write) in place', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, QUEUE), { recursive: true });
+    const midWrite = join(dir, `${entryName(Date.now(), 'other')}.tmp-x`);
+    const dotTmp = join(dir, QUEUE, '.tmp-x');
+    writeFileSync(midWrite, '');
+    writeFileSync(dotTmp, '');
+    const lease = await leaseClaimSlot({ dir, slots: 1, pollMs: 5, isAlive: () => false });
+    expect(existsSync(midWrite)).toBe(true);
+    expect(existsSync(dotTmp)).toBe(true);
+    await lease.release();
+  });
+
+  it('keeps an old-mtime entry of a live pid until it stays unchanged for a full stale period (host sleep)', async () => {
+    const dir = tmp();
+    const holder = await leaseClaimSlot({ dir, slots: 1, pollMs: 5 });
+    mkdirSync(join(dir, QUEUE), { recursive: true });
+    const other = join(dir, entryName(Date.now() - 60_000, 'other'));
+    writeFileSync(other, String(process.pid));
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(other, old, old);
+    const abort = new AbortController();
+    let got = false;
+    const waiter = leaseClaimSlot({ dir, slots: 1, pollMs: 5, signal: abort.signal }).then((lease) => {
+      got = true;
+      return lease;
+    });
+    try {
+      await sleep(10);
+      expect(existsSync(other)).toBe(true); // first sight: only a suspect
+      // The other waiter wakes and touches its entry within one poll.
+      const now = new Date();
+      utimesSync(other, now, now);
+      await holder.release();
+      for (let i = 0; i < 8; i++) {
+        await sleep(10);
+        const t = new Date();
+        utimesSync(other, t, t);
+      }
+      expect(existsSync(other)).toBe(true);
+      expect(got).toBe(false); // the older live entry is first in line
+      rmSync(other, { force: true });
+      const lease = await within(waiter);
+      expect(lease).toBeDefined();
+      await lease?.release();
+    } finally {
+      abort.abort();
+      await waiter.catch(() => undefined);
+      await holder.release();
+    }
+  });
+
   it('an aborted waiter leaves no queue entry', async () => {
     const dir = tmp();
     const holder = await leaseClaimSlot({ dir, slots: 1, pollMs: 5 });

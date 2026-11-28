@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pidAlive } from './playwrightSlot.mjs';
 
 /** Set by `runGateList` while it holds the gate's slot, so the script does not wait for its own lease. */
@@ -21,7 +21,7 @@ const NO_OWNER_STALE_MS = 60_000;
 export const CLAIM_HEARTBEAT_MS = 30_000;
 /** A claim whose `heartbeat` file is older than this is stale, even when the owner pid is alive. Keep in step with src/runtime/claimLease.ts. */
 export const CLAIM_HEARTBEAT_STALE_MS = 5 * 60_000;
-/** A waiter touches its queue entry on each poll; an entry older than this is stale. Keep in step with src/runtime/claimLease.ts. */
+/** A waiter touches its queue entry on each poll; an entry older than this is stale once the same mtime stays that old for this period of the waiter's monotonic clock. Keep in step with src/runtime/claimLease.ts. */
 export const QUEUE_ENTRY_STALE_MS = 3 * GATE_POLL_MS;
 /** Floor for a short poll. Keep in step with src/runtime/claimLease.ts. */
 const QUEUE_ENTRY_STALE_FLOOR_MS = 30;
@@ -30,6 +30,8 @@ const QUEUE_DIR = 'queue';
 
 const queueStaleMs = (pollMs) => Math.max(3 * pollMs, QUEUE_ENTRY_STALE_FLOOR_MS);
 const queueEntryName = (arrivalMs, token) => `${String(arrivalMs).padStart(15, '0')}-${token}`;
+/** A whole queue entry name. A temp file (`.tmp-<uuid>`) never matches, so no waiter removes one mid-write. Keep in step with src/runtime/claimLease.ts. */
+const QUEUE_ENTRY_RE = /^\d{15}-[\w-]+$/;
 
 export const defaultGateSlotsDir = (env = process.env) => env[SLOTS_DIR_ENV] || join(homedir(), '.karst', 'gate-slots');
 
@@ -46,7 +48,7 @@ const readOwner = (path) => {
   }
 };
 
-/** A stale heartbeat counts only when the same mtime stays stale for one heartbeat period on this waiter's monotonic clock (host sleep jumps the wall clock). Keep in step with src/runtime/claimLease.ts. */
+/** A stale mtime (claim heartbeat or queue entry) counts only when the same mtime stays stale for one full period on this waiter's monotonic clock (host sleep jumps the wall clock). Keep in step with src/runtime/claimLease.ts. */
 function heartbeatConfirmed(suspects, path, mtimeMs, heartbeatMs) {
   const seen = suspects.get(path);
   if (seen === undefined || seen.mtimeMs !== mtimeMs) {
@@ -128,12 +130,12 @@ function holderOf(dir, slots) {
 
 /** Write then rename, so another waiter never reads a half-written pid. Keep in step with src/runtime/claimLease.ts. */
 function writeQueueEntry(path) {
-  const tmp = `${path}.tmp-${randomUUID()}`;
+  const tmp = join(dirname(path), `.tmp-${randomUUID()}`);
   writeFileSync(tmp, String(process.pid));
   renameSync(tmp, path);
 }
 
-function queueEntryLive(path, alive, staleMs) {
+function queueEntryLive(path, alive, staleMs, suspects) {
   let pid;
   try {
     pid = Number(readFileSync(path, 'utf8').trim());
@@ -141,15 +143,21 @@ function queueEntryLive(path, alive, staleMs) {
     return false;
   }
   if (!Number.isInteger(pid) || !alive(pid)) return false;
+  let mtimeMs;
   try {
-    return Date.now() - statSync(path).mtimeMs < staleMs;
+    mtimeMs = statSync(path).mtimeMs;
   } catch {
     return false;
   }
+  if (Date.now() - mtimeMs < staleMs) {
+    suspects.delete(path);
+    return true;
+  }
+  return !heartbeatConfirmed(suspects, path, mtimeMs, staleMs);
 }
 
 /** Live queue entries in arrival order (the name sorts by arrival ms). Dead or stale entries are removed best effort. */
-function liveQueueEntries(queueDir, alive, staleMs) {
+function liveQueueEntries(queueDir, alive, staleMs, suspects) {
   let names;
   try {
     names = readdirSync(queueDir);
@@ -158,9 +166,9 @@ function liveQueueEntries(queueDir, alive, staleMs) {
   }
   const live = [];
   for (const name of names) {
-    if (!/^\d{15}-/.test(name)) continue;
+    if (!QUEUE_ENTRY_RE.test(name)) continue;
     const path = join(queueDir, name);
-    if (queueEntryLive(path, alive, staleMs)) live.push(path);
+    if (queueEntryLive(path, alive, staleMs, suspects)) live.push(path);
     else {
       try { rmSync(path, { force: true }); } catch { /* best effort */ }
     }
@@ -230,10 +238,11 @@ export async function acquireGateSlot(gate, { dir = defaultGateSlotsDir(), slots
   const queueMs = queueStaleMs(pollMs);
   const token = randomUUID();
   const suspects = new Map();
+  const queueSuspects = new Map();
   let entry;
   try {
     // Fast path: a caller claims at once only when no waiter is queued ahead of it.
-    if (liveQueueEntries(queueDir, alive, queueMs).length === 0) {
+    if (liveQueueEntries(queueDir, alive, queueMs, queueSuspects).length === 0) {
       const lease = claimFreeSlot(pool, slots, alive, ticket, heartbeatStaleMs, token, suspects, heartbeatMs);
       if (lease !== undefined) return lease;
     }
@@ -256,7 +265,7 @@ export async function acquireGateSlot(gate, { dir = defaultGateSlotsDir(), slots
         // Another waiter dropped our entry by mistake; put the same arrival back.
         writeQueueEntry(ownEntry);
       }
-      const live = liveQueueEntries(queueDir, alive, queueMs);
+      const live = liveQueueEntries(queueDir, alive, queueMs, queueSuspects);
       const rank = live.indexOf(ownEntry);
       // Only a waiter that is first in line, among the slots not yet held, may claim.
       if (rank >= 0 && rank < Math.max(1, slots - countHeld(pool))) {
