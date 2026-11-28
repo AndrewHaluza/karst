@@ -53,7 +53,7 @@ function isRemoteMode(value: string): value is RemoteMode {
 }
 
 export function RemotesPanel() {
-  const { state, edit, send, setPendingErrors } = useSettingsApp();
+  const { state, edit, send, setPanelErrors } = useSettingsApp();
   const draft = state.draft;
   const names = remoteNames(draft);
   const remotes = draft.remotes ?? {};
@@ -71,9 +71,9 @@ export function RemotesPanel() {
       && (remoteFieldError('name', text) !== undefined || remotes[text] !== undefined),
   ).length;
   useEffect(() => {
-    setPendingErrors('agents', nameErrors);
-  }, [setPendingErrors, nameErrors]);
-  useEffect(() => () => setPendingErrors('agents', 0), [setPendingErrors]);
+    setPanelErrors('agents', nameErrors);
+  }, [setPanelErrors, nameErrors]);
+  useEffect(() => () => setPanelErrors('agents', 0), [setPanelErrors]);
 
   const add = (): void => {
     const name = nextRemoteName(draft);
