@@ -23,9 +23,13 @@ const REMOTE: RemoteDef = { host: 'box', user: 'karst', mode: 'direct', remoteDi
 const NAME = 'karst-0123abcd-7-claude';
 const PLACEMENT: TicketPlacement = { backend: 'ssh', core: 'claude', sandboxName: `devbox/${NAME}`, reason: null };
 
-/** The spawn happens after the offset load and the control-dir check: wait for it without wall-clock timers. */
+/** The offset load does real fs I/O, so a slow CI runner needs more ticks than a fixed count. */
+const WAIT_FOR_MS = 10_000;
+
+/** The spawn happens after the offset load and the control-dir check: poll the event loop until a deadline (no timer is set). */
 async function waitForStreams(ssh: ReturnType<typeof fakeSshProcess>, count: number): Promise<void> {
-  for (let i = 0; i < 300 && ssh.streams.length < count; i++) await new Promise((r) => setImmediate(r));
+  const deadline = Date.now() + WAIT_FOR_MS;
+  while (Date.now() < deadline && ssh.streams.length < count) await new Promise((r) => setImmediate(r));
 }
 
 let root: string;

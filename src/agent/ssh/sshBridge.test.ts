@@ -121,9 +121,16 @@ const hostLines = async (): Promise<string[]> => {
 
 const tick = async (): Promise<void> => { await new Promise((r) => setImmediate(r)); };
 
-/** Poll the event loop until `predicate` holds (no wall-clock timers: the sleep seam is injected). */
+/** The forwarder does real fs I/O, so a slow CI runner needs more ticks than a fixed count. */
+const WAIT_FOR_MS = 10_000;
+
+/**
+ * Poll the event loop until `predicate` holds. The bound is a deadline, not a
+ * tick count: no timer is set, and the sleep seam of the forwarder stays injected.
+ */
 async function waitFor(predicate: () => boolean | Promise<boolean>, what: string): Promise<void> {
-  for (let i = 0; i < 300; i++) {
+  const deadline = Date.now() + WAIT_FOR_MS;
+  while (Date.now() < deadline) {
     if (await predicate()) return;
     await tick();
   }
