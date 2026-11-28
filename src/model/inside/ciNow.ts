@@ -1,9 +1,12 @@
 /**
- * The "Now" line under the Inside ship header (T1140): while GitHub CI runs and nothing needs the user, it names who
- * works, how far CI is, and what comes next. It restates facts the rows hold, never a row's own text (the header is
- * not a second process row).
+ * The ship header's CI reading (T1140, T1422): while GitHub CI runs and nothing needs the user, the stage's live slot
+ * states who works and how far CI is, and each waiting Merge row states what comes after it. It restates facts the
+ * rows hold, never a row's own text (the header is not a second process row).
  */
-import type { InsideNowView } from './types.js';
+import type { InsideLiveView } from './types.js';
+
+/** The step after a green CI, appended to the open Merge rows (T1422). */
+export const CI_MERGE_NEXT = 'after CI is green';
 
 /** One open PR whose checks pend. */
 export interface CiWaitingPr {
@@ -16,17 +19,25 @@ export interface CiWaitingPr {
 
 export interface CiNowInput {
   readonly waiting: readonly CiWaitingPr[];
-  /** Auto-fix is on for the ticket: a red check goes to the agent, else the user chooses. */
-  readonly autofixEffective: boolean;
 }
 
-export function ciNowView(input: CiNowInput): InsideNowView | undefined {
+/** The CI live line and the Merge step, or absent when no PR waits. */
+export interface CiNowView {
+  readonly live: InsideLiveView;
+  readonly mergeNext: string;
+}
+
+export function ciNowView(input: CiNowInput): CiNowView | undefined {
   const { waiting } = input;
   if (waiting.length === 0) return undefined;
   const names = waiting.map((w) => (w.number === null ? w.label : `${w.label} #${w.number}`)).join(', ');
   const sum = (pick: (w: CiWaitingPr) => number): number => waiting.reduce((n, w) => n + pick(w), 0);
   return {
-    now: `Now: GitHub CI runs on ${names} — ${sum((w) => w.passed)} of ${sum((w) => w.total)} passed, ${sum((w) => w.pending)} pending. Nothing for you to do.`,
-    next: `Next: all green → Merge. A red check → ${input.autofixEffective ? 'Auto-fix sends it to the agent.' : 'you choose.'}`,
+    live: {
+      status: 'run',
+      label: 'GitHub CI',
+      detail: `${names} · ${sum((w) => w.passed)} of ${sum((w) => w.total)} passed, ${sum((w) => w.pending)} pending`,
+    },
+    mergeNext: CI_MERGE_NEXT,
   };
 }

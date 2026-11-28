@@ -3,10 +3,12 @@ import type { ArtifactSummary } from '../../model/artifacts.js';
 import { UNREADABLE_RESULT_KIND } from '../../model/unreadableRun.js';
 import { STEP_CI_AGENT, STEP_CONFLICT_AGENT, STEP_FETCH_LOG, STEP_GATES_AGAIN, STEP_RESHIP, STEP_SHIP_WAITS, DETAIL_SHIP_WAITS, autofixRow, type AutofixAttempt, type AutofixAttemptRow, type AutofixFacts, type AutofixRound, type AutofixRowView, type AutofixStepRow } from '../../model/inside/autofix.js';
 import { autofixProcess } from '../../model/inside/ship.js';
+import { ciNowView, type CiNowView } from '../../model/inside/ciNow.js';
+import { withCiNow } from './stateInside.js';
 import type { ShipRoundFacts } from './stateAutofix.js';
 import type { DeliverRun } from '../../store/deliverRuns.js';
 import type { ShipEvidence, ShipRepoStepEvidence } from '../../store/shipRuns.js';
-import type { GraphNodeListRow, InsideProcessView, InsideNowView, InsideStageKey, InsideStageView } from '../../model/inside/types.js';
+import type { EvidenceRow, GraphNodeListRow, InsideProcessView, InsideStageKey, InsideStageView } from '../../model/inside/types.js';
 import type { StageKey } from '../../model/types.js';
 import { buildStageRail } from '../../model/stageRail.js';
 import { populatedStateFor, renderFixtures, shipPreviewStateFor, withDeliverRow } from './renderFixtures.js';
@@ -89,23 +91,43 @@ function autofixShip(
   row: AutofixRowView | null,
   slice: AutopilotPatch,
   park?: { readonly reason: string },
-  /** T1140: GitHub CI alone waits — the Merge row reads run and the header states the Now line. */
-  ciWait?: InsideNowView,
+  /** T1140/T1422: GitHub CI alone waits — the header states the CI live line and the open Merge row states the step after it. */
+  ciWait?: CiNowView,
 ): () => DashboardState {
   return legacy('ship', (s, v) => {
     const own = row ? autofixProcess(row) : undefined;
     const base = own ? v.processes.flatMap((p) => (p.id === 'merge' ? [own, p] : [p])) : v.processes;
-    const processes = ciWait ? base.map((p) => (p.id === 'merge' ? { ...p, status: 'run' as const } : p)) : base;
+    const processes = ciWait ? base.map((p) => (p.id === 'merge' ? openRowsNamed(p) : p)) : base;
     const cell = s.currentStage ?? caseCell('ship', 'running');
     return {
       ...s,
       autopilot: { override: 'inherit', projectDefault: true, effective: true, banner: null, roundActive: row?.state === 'running', roundRunning: row?.state === 'running', ...slice },
-      insideViews: { ...s.insideViews, ship: { ...v, processes, ...(ciWait ? { now: ciWait } : {}) } },
+      insideViews: { ...s.insideViews, ship: withCiNow({ ...v, processes }, ciWait, row?.state === 'pending') },
       currentStage: park
         ? { ...cell, blocked: { kind: 'awaiting-merge', reason: park.reason, at: t(30), resumable: false } }
         : cell,
     } as DashboardState;
   });
+}
+
+/**
+ * The hand-written ship view labels its PR rows `open`/`conflict`; production names the repository (`api · open`),
+ * the label `withCiNow` keys the CI suffix on (T1422). Rename the open row from its own detail (`api #121 · …`) and
+ * read the row as running, as an unfinished CI makes it (T1140).
+ */
+function openRowsNamed(process: InsideProcessView): InsideProcessView {
+  if (process.evidence?.kind !== 'rows') return { ...process, status: 'run' as const };
+  return {
+    ...process,
+    status: 'run' as const,
+    evidence: {
+      ...process.evidence,
+      rows: process.evidence.rows.map((row): EvidenceRow => {
+        const name = row.label === 'open' ? row.detail?.split(' ')[0] : undefined;
+        return name ? { ...row, label: `${name} · open` } : row;
+      }),
+    },
+  };
 }
 
 const attempt = (kind: 'ci' | 'conflicts', n: number, max: number, at: string): AutofixAttemptRow => ({
@@ -1404,10 +1426,8 @@ export const INSIDE_CASES: readonly InsideCase[] = [
     stage: 'ship',
     id: 'auto-status-pending',
     allThemes: true,
-    state: autofixShip({ ...PARKED, state: 'pending', message: 'CI running for api #88 (4 of 14 pending). Auto-fix waits.' }, {}, undefined, {
-      now: 'Now: GitHub CI runs on api #88 — 10 of 14 passed, 4 pending. Nothing for you to do.',
-      next: 'Next: all green → Merge. A red check → Auto-fix sends it to the agent.',
-    }),
+    state: autofixShip({ ...PARKED, state: 'pending', message: 'CI running for api #88 (4 of 14 pending). Auto-fix waits.' }, {}, undefined,
+      ciNowView({ waiting: [{ label: 'api', number: 88, total: 14, passed: 10, pending: 4 }] })),
   },
   {
     stage: 'ship',
