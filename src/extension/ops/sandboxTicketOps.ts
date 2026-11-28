@@ -248,8 +248,9 @@ function sshOverrideTicketSandbox(deps: TicketSandboxDeps, ticketId: number, cor
 
 /** The `<remote>/<name>` a ticket-only ssh backend names, for the listing's own-remote match. */
 function sshOverrideTarget(deps: TicketSandboxDeps, ticketId: number, core: string | null): { readonly remote: string; readonly sandboxName: string } | undefined {
-  // Stryker disable next-line ConditionalExpression,StringLiteral: equivalent, a null core selects no remote below and `backendForCore` always answers
+  // Stryker disable next-line ConditionalExpression: equivalent, a null core selects no remote below
   if (core === null) return undefined;
+  // Stryker disable next-line StringLiteral: equivalent, `backendForCore` always answers
   const backend = ticketBackendSetting(backendForCore(deps.backends(), core), deps.ticketOverride?.(ticketId)) ?? 'host';
   // Stryker disable next-line ConditionalExpression: equivalent, a non-ssh backend has no remote so the placement is null
   if (!isSshBackend(backend)) return undefined;
