@@ -233,7 +233,12 @@ async function planPass(cwd, args, key) {
   }
   const firstPass = firstPassEnabled(process.env);
   const input = await loadPassInput(cwd, dir, key, base, tree, { firstPass });
-  const plan = planScope({ ...input, force: process.env.KARST_GATE_FULL === '1', firstPass });
+  // A base-moved merged tree holds the base delta too, and the base already passed its own gates and CI: the ticket
+  // diff bounds the full triggers, so a base-only non-code, outside-src or deleted path cannot make this pass full
+  // (@arch:GATE-BASE-MOVED). A git failure (`changedSince` null) leaves the plan as it was.
+  const mergedBase = process.env.KARST_MERGED_BASE_SHA;
+  const ticketPaths = mergedBase ? await changedSince(cwd, mergedBase) : null;
+  const plan = planScope({ ...input, force: process.env.KARST_GATE_FULL === '1', firstPass, ...(ticketPaths ? { ticketPaths } : {}) });
   if (plan.kind === 'full') {
     console.error(scopeLine('', plan));
     return { store, runArgs: args, files: null };

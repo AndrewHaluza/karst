@@ -183,6 +183,13 @@ const insideGraphDagNarrow = (): Variant[] => {
 };
 
 /**
+ * T1420: a viewport height above the ~1085-1105 px content of the graph card pages. At the default 720 px the fixed
+ * card sits above its trigger, and the full-page capture resizes the viewport, which places the card again below it
+ * mid-capture (the shot height flipped 1085/1092 and the card moved). The T1099/T1400 fix.
+ */
+const GRAPH_CARD_VIEWPORT_H = 1250;
+
+/**
  * T1418 (@ui:VISUAL-VARIANTS, @ui:UI-R22): a node's details card open over the minimal node row and over a Graph view
  * chip. The card opens on a 300 ms pointer hover or at once on keyboard focus; the shot hovers the trigger and also
  * focuses it, so the fixed card is open when the capture runs and no shot races the delay (the T1400
@@ -198,6 +205,7 @@ const insideGraphCardVariants = (): Variant[] => {
       skipLayout: true,
       hover: '.graph-node[data-node-card]',
       focus: '.graph-node[data-node-card]',
+      viewportHeight: GRAPH_CARD_VIEWPORT_H,
     }),
     variant('dashboard', 'inside-impl-graph-dag-card', () => stateMessage(dag.state()), {
       width: 1600,
@@ -205,6 +213,7 @@ const insideGraphCardVariants = (): Variant[] => {
       clicks: INSIDE_CASE_CLICKS['impl-graph-dag']!,
       hover: '.graph-dag-chip[data-node-card]',
       focus: '.graph-dag-chip[data-node-card]',
+      viewportHeight: GRAPH_CARD_VIEWPORT_H,
     }),
   ];
 };
@@ -425,6 +434,18 @@ const HOST_VIEW: SandboxView = {
   carry: false,
   shell: { available: false, why: 'No sandbox yet' },
 };
+/** D825: an ssh remote in the strip — direct reads prompted, docker reads sandboxed (`arch:AC-67`). */
+const SSH_DIRECT_VIEW: SandboxView = {
+  backend: 'ssh',
+  core: 'claude',
+  workspace: 'clone',
+  network: 'none enforced',
+  actions: true,
+  carry: false,
+  ssh: { remote: 'devbox', mode: 'direct' },
+  shell: { available: true, why: null },
+};
+const SSH_DOCKER_VIEW: SandboxView = { ...SSH_DIRECT_VIEW, ssh: { remote: 'build', mode: 'docker' }, network: 'allowlist proxy on an internal network' };
 
 /** `[id, patch, open]`: `open` is the popover a state needs open to show what it changes (T1357). */
 const RUNTIME_STATES: ReadonlyArray<readonly [string, (s: DashboardState) => DashboardState, RuntimeOpen?]> = [
@@ -438,6 +459,10 @@ const RUNTIME_STATES: ReadonlyArray<readonly [string, (s: DashboardState) => Das
   ['host-note', (s) => ({ ...s, sandbox: { ...HOST_VIEW, hostProtection: 'prompted', note: 'antigravity: sbx backend unsupported' } })],
   ['locked', (s) => ({ ...s, sandbox: SBX_VIEW, agentSession: s.agentSession && { ...s.agentSession, canSwitch: false } })],
   ['idle-effort', (s) => ({ ...s, agentState: 'idle', sandbox: SBX_VIEW, agentSession: s.agentSession && { ...s.agentSession, effort: 'high' } })],
+  // D825: the ssh strip, direct (prompted) and docker (sandboxed), and the open details of the docker remote.
+  ['ssh-direct', (s) => ({ ...s, sandbox: SSH_DIRECT_VIEW })],
+  ['ssh-docker', (s) => ({ ...s, sandbox: SSH_DOCKER_VIEW })],
+  ['ssh-docker-open', (s) => ({ ...s, sandbox: SSH_DOCKER_VIEW }), 'sandbox'],
 ];
 const RUNTIME_TIERS = [['wide', 1100], ['mid', 800], ['narrow', 400]] as const;
 
@@ -445,7 +470,7 @@ const RUNTIME_TIERS = [['wide', 1100], ['mid', 800], ['narrow', 400]] as const;
  * The runtime strip, one scenario per state. T1352 (@ui:VISUAL-VARIANTS): every state records `wide`; only the full
  * strip and the long wrapping note also record `mid` and `narrow`. Both open popovers keep every tier.
  */
-const RUNTIME_MULTI_WIDTH: ReadonlySet<string> = new Set(['docker', 'host-note']);
+const RUNTIME_MULTI_WIDTH: ReadonlySet<string> = new Set(['docker', 'host-note', 'ssh-direct', 'ssh-docker']);
 
 const runtimeStripVariants = (): Variant[] => [
   ...RUNTIME_STATES.flatMap(([id, patch, open]) =>
@@ -468,6 +493,8 @@ const runtimeStripVariants = (): Variant[] => [
   ),
   // The first runtime variant keeps full layout checks (the strip is new page layout).
   variant('dashboard', 'sandbox-on', dashboardScenario('running', 2, (s) => ({ ...s, sandbox: SBX_VIEW }))),
+  // D825: the ssh strip also keeps full layout checks, so the longer `prompted · …` row proves UI-R43 at every width.
+  variant('dashboard', 'sandbox-ssh-direct', dashboardScenario('running', 2, (s) => ({ ...s, sandbox: SSH_DIRECT_VIEW }))),
 ];
 
 /**

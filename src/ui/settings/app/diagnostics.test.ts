@@ -78,6 +78,20 @@ describe('localFieldErrors (SET-4 + SET-12)', () => {
     expect(localFieldErrors(draft)).toEqual({ quality: 2 });
   });
 
+  it('counts each invalid remote field on Agents, and nothing for a valid remote (T1415)', () => {
+    const valid = { host: 'vm.example', user: 'dev', mode: 'direct', remoteDir: '/srv/karst' };
+    expect(localFieldErrors(manifest({ remotes: { devbox: valid } }))).toEqual({});
+    const draft = manifest({
+      remotes: {
+        devbox: { ...valid, port: 99999 },
+        'Bad Name': { ...valid, keyPath: '/etc/passwd', allowHostServices: 'yes' },
+      },
+    });
+    expect(localFieldErrors(draft)).toEqual({ agents: 4 });
+    const fields = manifest({ remotes: { devbox: { host: '-x', user: '', mode: 'other', remoteDir: 'rel', port: Number.NaN } } });
+    expect(localFieldErrors(fields)).toEqual({ agents: 5 });
+  });
+
   it('ignores a disabled stall rule', () => {
     const draft = manifest({
       review: { stallDetection: { enabled: false, sameFileRounds: 0, repeatedFindingRounds: 0 } },

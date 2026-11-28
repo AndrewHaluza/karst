@@ -61,12 +61,19 @@ for (const target of extraLayoutTargets()) {
   for (const width of layoutWidthsFor(target.view, target.variant.id)) {
     test(`${target.id} @${width}`, async ({ gotoView, page }) => {
       await page.setViewportSize({ width, height: LAYOUT_HEIGHT });
-      await gotoView(target.view, { variant: target.variant.id });
+      // A settings variant with its own page route (e.g. a state on Agents › Sandbox) opens that route.
+      // The route's scrollTo is screenshot-only: the layout gate measures the whole page.
+      const variantRoute = target.variant.route;
+      const route = target.view === 'settings' && variantRoute !== undefined
+        ? { section: variantRoute.section, ...(variantRoute.hash === undefined ? {} : { hash: variantRoute.hash }) }
+        : undefined;
+      await gotoView(target.view, { variant: target.variant.id, ...(route === undefined ? {} : { route }) });
       // A variant that opens an overlay (baseline review) is measured with it open.
       for (const sel of target.variant.clicks ?? []) await page.locator(sel).first().click();
       // Entrance animations (toasts) shift geometry mid-flight; measure the settled page.
       await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => undefined))));
-      const expectations = readExpectations(target.view);
+      // Settings expectations are keyed by section, not by the view name.
+      const expectations = readExpectations(target.view === 'settings' ? variantRoute?.section ?? target.view : target.view);
       const snapshot = await collectSnapshot(page);
       const failures = runChecks(snapshot, expectations?.[tierFor(width)]).map((f) => ({ ...f, route: target.id, width }));
       writeShard({ route: target.id, width, failures, unchecked: expectations === undefined });

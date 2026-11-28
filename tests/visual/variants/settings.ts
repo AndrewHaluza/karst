@@ -11,6 +11,7 @@ import {
   MANUAL_SETTINGS,
   REALISTIC_SETTINGS,
   ROSTER_SETTINGS,
+  settingsWithManifest,
 } from '../realisticSettings.js';
 import { getCorpus } from '../corpora.js';
 import {
@@ -295,6 +296,79 @@ function accountsVariant(
   };
 }
 
+/**
+ * D825 (`@ui:RD-TIERS`): the SSH backend states on the Agents › Sandbox tab, at the
+ * wide, mid and narrow tiers. One shot scrolls to the remotes table, the other keeps
+ * the backend rows (a core with no ssh support, a probe that has not answered yet).
+ * The `ssh-ok` wide page carries the layout runs: it is the only state with a
+ * populated remotes table, and the ledger must prove it at every width.
+ */
+const SSH_REMOTES = {
+  devbox: { host: 'devbox.local', user: 'dev', port: 2222, keyPath: '~/.ssh/id_ed25519', mode: 'direct', remoteDir: '/home/dev/karst' },
+  build: { host: '10.0.0.12', user: 'ubuntu', mode: 'docker', remoteDir: '/srv/karst', allowHostServices: true },
+} as const;
+
+const SSH_BACKENDS = { claude: 'ssh:devbox', codex: 'ssh:devbox', opencode2: 'ssh:build' } as const;
+
+const SSH_TIERS = [['wide', 1100], ['mid', 800], ['narrow', 630]] as const;
+
+/** The backend status message: absent = the probe has not answered yet ("not checked"). */
+function sshStatus(ssh: Record<string, unknown> | undefined): unknown[] {
+  return ssh === undefined ? [] : [{ type: 'backend-status', status: { sbx: { ok: true }, docker: { ok: true }, ssh } }];
+}
+
+const SSH_OK_STATUS = {
+  devbox: { ok: true, facts: { os: 'linux', git: '2.43', node: '22', tmux: true } },
+  build: { ok: true, facts: { docker: '27.1' }, warnings: ['tmux is not installed; a recovery attach will not survive a disconnect'] },
+};
+
+const SSH_FAILED_STATUS = {
+  devbox: { ok: false, reason: 'ssh devbox: `git` is not installed', facts: {} },
+  build: { ok: true, facts: { docker: '27.1' } },
+};
+
+function sshVariant(id: string, width: number, ssh: Record<string, unknown> | undefined, scrollTo: string, skipLayout: boolean): Variant {
+  return {
+    ...variant('settings', id, () => ({
+      messages: [
+        ...stateMessage(settingsWithManifest({ remotes: SSH_REMOTES, agentBackends: SSH_BACKENDS })).messages,
+        ...sshStatus(ssh),
+      ] as never,
+    }), {
+      baseline: `settings--${id}`,
+      themes: DARK_ONLY,
+      width,
+      ...(skipLayout ? { skipLayout: true } : {}),
+    }),
+    route: { section: 'agents', hash: formatAgentsHash({ tab: 'sandbox' }), scrollTo },
+  };
+}
+
+function sshVariants(): Variant[] {
+  return [
+    // No remote declared: the RemotesPanel empty state, and no ssh choice on any core.
+    ...SSH_TIERS.map(([tier, width]): Variant => ({
+      ...variant('settings', `ssh-no-remote-${tier}`, () => stateMessage(settingsWithManifest({})), {
+        baseline: `settings--ssh-no-remote-${tier}`,
+        themes: DARK_ONLY,
+        skipLayout: true,
+        width,
+      }),
+      route: { section: 'agents', hash: formatAgentsHash({ tab: 'sandbox' }), scrollTo: '[data-region="remotes"]' },
+    })),
+    // A declared remote that passed preflight and one that passed with a warning. The scroll targets the
+    // devbox status row, so the ok and the failure state differ in the shot at every tier (the row is below
+    // the fold when the shot stays at the table top on a narrow page).
+    ...SSH_TIERS.map(([tier, width]) => sshVariant(`ssh-ok-${tier}`, width, SSH_OK_STATUS, '[data-testid="remote-status-devbox"]', tier !== 'wide')),
+    // A preflight failure carries its reason and its fix hint.
+    ...SSH_TIERS.map(([tier, width]) => sshVariant(`ssh-failure-${tier}`, width, SSH_FAILED_STATUS, '[data-testid="remote-status-devbox"]', true)),
+    // The probe has not answered: every ssh row reads "not checked".
+    ...SSH_TIERS.map(([tier, width]) => sshVariant(`ssh-probe-pending-${tier}`, width, undefined, '#backend-label-claude', true)),
+    // agy can never run over ssh (`arch:AC-26`): its row offers host only.
+    ...SSH_TIERS.map(([tier, width]) => sshVariant(`ssh-core-unsupported-${tier}`, width, SSH_OK_STATUS, '#backend-label-agy', true)),
+  ];
+}
+
 const DEFAULT_ONLY_CORES = ['claude', 'codex', 'opencode', 'opencode2', 'antigravity'].map((core) => ({
   core, active: 'default', machineDefault: 'default', source: 'machine',
   rows: [{ name: 'default', label: 'Default (CLI home)', active: true, builtIn: true, status: 'signed-in' }],
@@ -383,6 +457,7 @@ export const settingsVariants = (): Variant[] => [
     ),
     route: { section: 'agents', hash: formatAgentsHash({ tab: 'sandbox' }) },
   },
+  ...sshVariants(),
   accountsVariant('accounts-default-only', DEFAULT_ONLY_CORES, { skipLayout: true }),
   accountsVariant('accounts-several', SEVERAL_CORES),
   accountsVariant('accounts-sbx-token', TOKEN_CORES, { skipLayout: true }),

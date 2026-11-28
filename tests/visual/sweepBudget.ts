@@ -84,7 +84,10 @@ export const SWEEP_BUDGET: Readonly<Record<ViewId, SweepCount>> = {
   // T1418 (@ui:VISUAL-VARIANTS, @ui:UI-R22): a graph node's details card open over the minimal node row (dark, light,
   //   hc: +3 screenshots) and over a Graph view chip (dark: +1) — 4 screenshots; skipLayout, because both pages
   //   already own a layout run and the layout gate opens no card.
-  dashboard: { screenshots: 394, layout: 912 },
+  // T1415 (D825, @ui:UI-R57, @ui:RD-TIERS): the ssh runtime strip — direct (prompted), docker (sandboxed) at the wide,
+  //   mid and narrow tiers (+6), the open docker details (+1) and the full-page direct state (+1) = +8 screenshots.
+  //   The direct full-page state is a new page shape for the longer secondary row, so it adds its LAYOUT_WIDTHS runs (+5).
+  dashboard: { screenshots: 402, layout: 917 },
   // T1298 one-commit (the singular count texts), @ui:UI-R57: 1 theme (+1 screenshot); skipLayout, because the populated route already runs the page.
   // T1316 clean / many-files / refresh-failed / diffs-narrow / diffs-tight (DF-23), @ui:UI-R57: 5 variants x 1 theme (+5 screenshots);
   //   clean, many-files and refresh-failed add 3 pages x 8 widths (+24), the narrow/tight variants share the populated run, and DF-21
@@ -131,7 +134,11 @@ export const SWEEP_BUDGET: Readonly<Record<ViewId, SweepCount>> = {
   //   (`#agents/channels` and `#agents/channels/antigravity`) capture at ALL_THEMES (+6 screenshots) and open 2 new
   //   Agents pages at every SETTINGS_LAYOUT_WIDTHS width plus their resize test (+16 layout runs); the narrow (630) and
   //   tight (320) shots are skipLayout, because those route runs already cover the widths (+2 screenshots).
-  settings: { screenshots: 131, layout: 172 },
+  // T1415 (D825, @ui:UI-R57, @ui:RD-TIERS): the SSH backend states on Agents › Sandbox — no remote, ok, preflight
+  //   failure, probe pending and a core with no ssh support — at the wide, mid and narrow tiers (+15 screenshots). The
+  //   populated remotes table is a new page shape, so `ssh-ok-wide` carries the layout runs at the shared settings
+  //   widths (+5); every other state is skipLayout.
+  settings: { screenshots: 146, layout: 177 },
   // T1099 stage-chip tier variants, @ui:UI-R57: 2 widths x 2 themes (+4 screenshots).
   // T1103 waits-on variants (a row with 3 references and its +N list), @ui:UI-R57: 2 widths x 2 themes (+4 screenshots) and their layout runs (+5).
   // T1104 queue-chips variants (the Queue pane open, verb + chip on one line and on two), @ui:UI-R57: 2 widths x 2 themes (+4 screenshots) and their layout runs (+5).

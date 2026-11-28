@@ -98,6 +98,37 @@ describe('renderConflictBrief sandboxed', () => {
   });
 });
 
+// T1420: a host conflict round used to read "run the repository's build and
+// tests" as "run the full suites" and spend ~14 min duplicating the gates.
+// Karst gates the merged tree before it delivers, so the host brief asks for
+// scoped checks only.
+describe('renderConflictBrief scoped host checks', () => {
+  const at = (stageCurrent: 'impl' | 'fix' | 'ship') => ({
+    ticketLabel: 'K-1', repo: 'r', worktreePath: '/w', branch: 'b', baseRef: 'develop', files: [], prUrl: null, stageCurrent,
+  });
+
+  for (const stageCurrent of ['impl', 'fix', 'ship'] as const) {
+    it(`host + ${stageCurrent}: scoped checks, not the full suites, before the commit`, () => {
+      const out = renderConflictBrief(at(stageCurrent));
+      expect(out).not.toContain('build and tests');
+      expect(out).toContain('Do not run the full suites');
+      expect(out.indexOf('Before committing, run the type check')).toBeLessThan(out.indexOf('Commit the merge'));
+    });
+  }
+
+  it('host: ends the turn after the commit so the auto-deliver starts', () => {
+    const out = renderConflictBrief(at('fix'));
+    expect(out).toContain('end your turn');
+    expect(out.indexOf('end your turn')).toBeGreaterThan(out.indexOf('Commit the merge'));
+  });
+
+  it('sandbox: ends the turn after the commit so the auto-deliver starts', () => {
+    const out = renderConflictBrief({ ...at('fix'), sandboxed: true });
+    expect(out).toContain('end your turn');
+    expect(out.indexOf('end your turn')).toBeGreaterThan(out.indexOf('Commit the merge'));
+  });
+});
+
 // The brief ends the way the ticket's stage ends (arch:BLOCKED, arch:STAGEMACH).
 // A conflict at ship has no marker — telling the agent to fire one sent T758 and
 // T765 into a refused marker and then a manual push that D247 replaces.

@@ -167,6 +167,11 @@ export interface SettingsAppActions {
   undoDiscard(): void;
   /** Forget a pending Undo without restoring it (timer, Save, section switch). */
   clearUndo(): void;
+  /**
+   * Report the field errors a section holds outside the draft (a typed remote
+   * name that is not committed). They block that tab's Save like a draft error.
+   */
+  setPanelErrors(target: SettingsSection, count: number): void;
 }
 
 const AppContext = createContext<(SettingsApp & SettingsAppActions) | null>(null);
@@ -215,6 +220,10 @@ export function SettingsAppProvider({
   // there, and restoring the hidden Roles/Sandbox draft would be invisible and
   // would drop focus on the unmounted Discard button (Q11).
   const [instantApply, setInstantApplyState] = useState(false);
+  const [panelErrors, setPanelErrorsState] = useState<Partial<Record<SettingsSection, number>>>({});
+  const setPanelErrors = useCallback((target: SettingsSection, count: number) => {
+    setPanelErrorsState((current) => ((current[target] ?? 0) === count ? current : { ...current, [target]: count }));
+  }, []);
   const setInstantApply = useCallback((on: boolean) => {
     setInstantApplyState(on);
     if (on) dispatch({ kind: 'clear-undo' });
@@ -314,10 +323,11 @@ export function SettingsAppProvider({
   // @arch:SAVE: validate the per-tab CANDIDATE, never the raw draft — an
   // unfinished edit parked on another tab cannot block this one's Save, and a
   // local count can only ever belong to the section it is shown on.
-  const localErrors = useMemo(
-    () => localFieldErrors(saveCandidate(section)),
-    [saveCandidate, section],
-  );
+  const localErrors = useMemo(() => {
+    const errors = localFieldErrors(saveCandidate(section));
+    const panel = panelErrors[section] ?? 0;
+    return panel === 0 ? errors : { ...errors, [section]: (errors[section] ?? 0) + panel };
+  }, [saveCandidate, section, panelErrors]);
   const localErrorCount = useMemo(
     () => Object.values(localErrors).reduce((sum, n) => sum + (n ?? 0), 0),
     [localErrors],
@@ -383,6 +393,7 @@ export function SettingsAppProvider({
       discard,
       undoDiscard: undoDiscardAction,
       clearUndo: clearUndoAction,
+      setPanelErrors,
     }),
     [
       state,
@@ -406,6 +417,7 @@ export function SettingsAppProvider({
       discard,
       undoDiscardAction,
       clearUndoAction,
+      setPanelErrors,
     ],
   );
 

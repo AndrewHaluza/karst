@@ -147,6 +147,16 @@ describe('browse-repo-path', () => {
     expect(parseSettingsMessage({ type: 'validate-process-assignments' })).toBeNull();
     expect(parseSettingsMessage({ type: 'validate-process-assignments', manifest: null })).toBeNull();
   });
+
+  it('carries a non-empty remote name to confirm-remote and drops a blank one', () => {
+    expect(parseSettingsMessage({ type: 'confirm-remote', name: 'devbox' })).toEqual({
+      type: 'confirm-remote',
+      name: 'devbox',
+    });
+    expect(parseSettingsMessage({ type: 'confirm-remote' })).toBeNull();
+    expect(parseSettingsMessage({ type: 'confirm-remote', name: '' })).toBeNull();
+    expect(parseSettingsMessage({ type: 'confirm-remote', name: 7 })).toBeNull();
+  });
 });
 
 function spies(): SettingsActions & { calls: Record<string, unknown[]> } {
@@ -165,6 +175,7 @@ function spies(): SettingsActions & { calls: Record<string, unknown[]> } {
     setToken: [],
     clearToken: [],
     checkBackends: [],
+    confirmRemote: [],
     setApproachEnabled: [],
     setAgentEnabled: [],
     saveAgentFile: [],
@@ -188,6 +199,7 @@ function spies(): SettingsActions & { calls: Record<string, unknown[]> } {
     setToken: () => { calls['setToken']!.push(true); },
     clearToken: () => { calls['clearToken']!.push(true); },
     checkBackends: (want) => { calls['checkBackends']!.push(want); },
+    confirmRemote: (name) => { calls['confirmRemote']!.push(name); },
     setApproachEnabled: (id, enabled) => { calls['setApproachEnabled']!.push({ id, enabled }); },
     setAgentEnabled: (name, enabled) => { calls['setAgentEnabled']!.push({ name, enabled }); },
     saveAgentFile: (name, body) => { calls['saveAgentFile']!.push({ name, body }); },
@@ -260,6 +272,8 @@ describe('routeSettingsAction', () => {
     expect(a.calls.clearToken).toEqual([true]);
     routeSettingsAction({ type: 'check-backends', want: { sbx: true, docker: false } }, a);
     expect(a.calls.checkBackends).toEqual([{ sbx: true, docker: false, ssh: false }]);
+    routeSettingsAction({ type: 'confirm-remote', name: 'devbox' }, a);
+    expect(a.calls.confirmRemote).toEqual(['devbox']);
     expect(a.calls.setApproachEnabled).toEqual([{ id: 'a', enabled: false }]);
     expect(a.calls.setAgentEnabled).toEqual([{ name: 'reviewer', enabled: false }]);
     expect(a.calls.saveAgentFile).toEqual([{ name: 'r', body: '# body' }]);

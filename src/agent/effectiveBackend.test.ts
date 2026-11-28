@@ -15,9 +15,10 @@ const DOWN: BackendStatus = { ok: false, reason: 'down' };
 const cores = ['claude', 'codex', 'opencode', 'opencode2', 'agy'];
 const by = (rows: ReturnType<typeof deriveEffectiveBackends>, core: string) => rows.find((r) => r.core === core);
 
-/** A declared `remotes.<name>` target; only `mode` matters to the usability rule. */
-const remote = (mode: 'direct' | 'docker'): RemoteDef => ({ host: 'vm.example', user: 'dev', mode, remoteDir: '/srv/karst' });
-const REMOTES: Readonly<Record<string, RemoteDef>> = { devbox: remote('direct'), dockervm: remote('docker') };
+const DIRECT: RemoteDef = { host: 'devbox.example.com', user: 'karst', mode: 'direct', remoteDir: '/srv/karst' };
+const DOCKER_REMOTE: RemoteDef = { ...DIRECT, mode: 'docker' };
+const REMOTES: Readonly<Record<string, RemoteDef>> = { devbox: DIRECT, box: DOCKER_REMOTE, dockervm: DOCKER_REMOTE };
+const SSH_OK: Readonly<Record<string, BackendStatus>> = { devbox: OK, box: OK };
 
 describe('deriveEffectiveBackends', () => {
   it('host setting: every core on host', () => {
@@ -61,6 +62,70 @@ describe('deriveEffectiveBackends', () => {
   });
 });
 
+describe('deriveEffectiveBackends · ssh', () => {
+  const ssh = (backends: Record<string, string>, extra: Partial<Parameters<typeof deriveEffectiveBackends>[0]> = {}) =>
+    deriveEffectiveBackends({ backends: backends as never, cores, sbx: OK, docker: OK, remotes: REMOTES, ssh: SSH_OK, ...extra });
+
+  it('a trusted direct remote is prompted and names the remote', () => {
+    const row = by(ssh({ claude: 'ssh:devbox' }), 'claude');
+    expect(row).toMatchObject({ backend: 'ssh:devbox', ssh: { remote: 'devbox', mode: 'direct' } });
+    expect(row?.reason).toBeUndefined();
+  });
+
+  it('a trusted docker remote is sandboxed for opencode and opencode2', () => {
+    const rows = ssh({ opencode: 'ssh:box', opencode2: 'ssh:box' });
+    expect(by(rows, 'opencode')).toMatchObject({ backend: 'ssh:box', ssh: { remote: 'box', mode: 'docker' } });
+    expect(by(rows, 'opencode2')).toMatchObject({ backend: 'ssh:box', ssh: { remote: 'box', mode: 'docker' } });
+  });
+
+  it('a docker remote refuses claude and codex (the image has no such core)', () => {
+    const rows = ssh({ claude: 'ssh:box', codex: 'ssh:box' });
+    expect(by(rows, 'claude')).toMatchObject({ backend: 'host', reason: 'claude: ssh docker mode supports only opencode, opencode2' });
+    expect(by(rows, 'codex')).toMatchObject({ backend: 'host', reason: 'codex: ssh docker mode supports only opencode, opencode2' });
+  });
+
+  it('agy has no ssh support, direct or docker', () => {
+    expect(by(ssh({ agy: 'ssh:devbox' }), 'agy')).toMatchObject({ backend: 'host', reason: 'agy: ssh backend unsupported' });
+    expect(by(ssh({ agy: 'ssh:box' }), 'agy')).toMatchObject({ backend: 'host', reason: 'agy: ssh docker mode supports only opencode, opencode2' });
+  });
+
+  it('an unknown remote name resolves to host with the reason', () => {
+    expect(by(ssh({ claude: 'ssh:gone' }), 'claude')).toMatchObject({ backend: 'host', reason: "ssh: remote 'gone' is not in remotes" });
+  });
+
+  it('an unconfirmed remote resolves to host with the probe reason', () => {
+    const rows = ssh({ claude: 'ssh:devbox' }, { ssh: { devbox: { ok: false, reason: 'ssh remote devbox not confirmed' } } });
+    expect(by(rows, 'claude')).toMatchObject({ backend: 'host', reason: 'ssh remote devbox not confirmed' });
+  });
+
+  it('a remote the probe did not check still fails closed', () => {
+    expect(by(ssh({ claude: 'ssh:devbox' }, { ssh: {} }), 'claude')).toMatchObject({ backend: 'host', reason: 'ssh remote devbox not checked' });
+  });
+
+  it('a non-default account blocks ssh (the remote has only its own login)', () => {
+    const rows = ssh({ claude: 'ssh:devbox' }, { account: 'work' });
+    expect(by(rows, 'claude')).toMatchObject({
+      backend: 'host',
+      reason: "claude account 'work' has its own login, so the ssh remote cannot use it",
+    });
+  });
+
+  it('the default account does not block ssh', () => {
+    expect(by(ssh({ claude: 'ssh:devbox' }, { account: 'default' }), 'claude')?.backend).toBe('ssh:devbox');
+  });
+
+  it('a multi-repo ticket never gets a remote', () => {
+    expect(by(ssh({ claude: 'ssh:devbox' }, { worktreeCount: 2 }), 'claude')).toMatchObject({
+      backend: 'host',
+      reason: 'multi-repo ticket: no sandbox in v1',
+    });
+  });
+
+  it('a single-repo ticket is unaffected by the repo count', () => {
+    expect(by(ssh({ claude: 'ssh:devbox' }, { worktreeCount: 1 }), 'claude')?.backend).toBe('ssh:devbox');
+  });
+});
+
 describe('formatEffectiveBackends', () => {
   it('joins with middle dot and marks unsandboxed host', () => {
     const rows = deriveEffectiveBackends({ backends: { claude: 'sbx' }, cores: ['claude', 'agy'], sbx: DOWN, docker: OK });
@@ -69,6 +134,28 @@ describe('formatEffectiveBackends', () => {
   it('plain host row has no suffix when setting is host', () => {
     const rows = deriveEffectiveBackends({ backends: undefined, cores: ['claude'], sbx: OK, docker: OK });
     expect(formatEffectiveBackends(rows)).toBe('claude: host');
+  });
+  it('a direct remote reads prompted and a docker remote reads sandboxed', () => {
+    const rows = deriveEffectiveBackends({
+      backends: { claude: 'ssh:devbox', opencode: 'ssh:box' },
+      cores: ['claude', 'opencode'],
+      sbx: OK,
+      docker: OK,
+      remotes: REMOTES,
+      ssh: SSH_OK,
+    });
+    expect(formatEffectiveBackends(rows)).toBe('claude: prompted · opencode: sandboxed');
+  });
+  it('a failed ssh row keeps the host reason', () => {
+    const rows = deriveEffectiveBackends({
+      backends: { claude: 'ssh:devbox' },
+      cores: ['claude'],
+      sbx: OK,
+      docker: OK,
+      remotes: REMOTES,
+      ssh: { devbox: DOWN },
+    });
+    expect(formatEffectiveBackends(rows)).toBe('claude: host (down)');
   });
 });
 

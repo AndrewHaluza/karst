@@ -22,6 +22,7 @@ import type {
   RemoteDef,
 } from './types.js';
 import { homedir } from 'node:os';
+import { remoteFieldError, type RemoteFieldName } from './remoteFields.js';
 import { ManifestError } from './error.js';
 import { validateAutopilot } from './autopilot.js';
 import { validateOutputs } from '../approaches/outputs.js';
@@ -56,6 +57,13 @@ import {
 import { validateBranchTemplate } from '../runtime/branchName.js';
 import { isTicketType, TICKET_TYPES } from '../store/ticketTypes.js';
 import { validateLabelTemplate } from '../store/ticketLabelTemplate.js';
+
+/**
+ * The per-field `remotes` validators, re-exported for callers that already
+ * depend on the loader. The Settings webview imports `remoteFields.ts` directly
+ * because this module reads `node:os` (T1387, D553).
+ */
+export { remoteFieldError, type RemoteFieldName } from './remoteFields.js';
 
 // Re-exported so the many existing `from './schema.js'` importers keep working.
 export { ManifestError } from './error.js';
@@ -501,44 +509,16 @@ function validateDebug(raw: unknown): boolean | undefined {
 
 const AGENT_BACKENDS: readonly CoreBackend[] = ['host', 'sbx', 'docker'];
 
-const REMOTE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,30}$/;
-const REMOTE_HOST_PATTERN = /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/;
-const BRACKETED_IPV6_PATTERN = /^\[[0-9A-Fa-f:.]+\]$/;
-const REMOTE_USER_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
-const REMOTE_DIR_PATTERN = /^\/[A-Za-z0-9._/-]+$/;
-const REMOTE_KEY_PATH_CHARS = /^[A-Za-z0-9._/-]+$/;
-const TILDE_SSH_DIR = '~/.ssh/';
 const REMOTE_DEF_KEYS = ['host', 'user', 'port', 'keyPath', 'mode', 'remoteDir', 'allowHostServices'] as const;
 
-/** An absolute POSIX path with at least two segments and no empty, `.` or `..` segment. */
-function assertRemoteDir(value: unknown, where: string): string {
-  if (typeof value !== 'string' || !REMOTE_DIR_PATTERN.test(value)) {
-    throw new ManifestError(`${where} must be an absolute POSIX path like /srv/karst`);
-  }
-  const segments = value.split('/').slice(1);
-  if (segments.length < 2 || segments.some((s) => s === '' || s === '.' || s === '..')) {
-    throw new ManifestError(`${where} must be an absolute POSIX path with at least two segments and no . or .. segment`);
-  }
-  return value;
-}
-
 /**
- * A key file under `~/.ssh/` or its absolute form (the user's own `<home>/.ssh/`,
- * never another dir that only has a `.ssh` segment); no `..` segment and no shell
- * metacharacter.
+ * Throw the loader's error for one `remotes` field. `remoteFieldError` is the
+ * single rule set the Settings editor also runs (T1387, D553); `homedir()` is
+ * passed because the editor cannot read it.
  */
-function assertRemoteKeyPath(value: unknown, where: string): string {
-  if (typeof value !== 'string') throw new ManifestError(`${where} must be a path under ~/.ssh/`);
-  const absSshDir = `${homedir()}/.ssh/`;
-  const rest = value.startsWith(TILDE_SSH_DIR)
-    ? value.slice(TILDE_SSH_DIR.length)
-    : value.startsWith(absSshDir)
-      ? value.slice(absSshDir.length)
-      : undefined;
-  if (rest === undefined || !REMOTE_KEY_PATH_CHARS.test(rest) || value.split('/').includes('..')) {
-    throw new ManifestError(`${where} must be a key path under ~/.ssh/ with no .. segment`);
-  }
-  return value;
+function assertRemoteField(field: RemoteFieldName, value: unknown, where: string): void {
+  const error = remoteFieldError(field, value, homedir());
+  if (error !== undefined) throw new ManifestError(`${where} ${error}`);
 }
 
 /**
@@ -552,40 +532,29 @@ function validateRemotes(raw: unknown): Readonly<Record<string, RemoteDef>> | un
   const out: Record<string, RemoteDef> = {};
   for (const [name, value] of Object.entries(raw)) {
     const where = `remotes.${name}`;
-    if (!REMOTE_NAME_PATTERN.test(name)) {
-      throw new ManifestError(`remotes: invalid remote name '${name}' (expected ${REMOTE_NAME_PATTERN.source})`);
-    }
+    const nameError = remoteFieldError('name', name);
+    if (nameError !== undefined) throw new ManifestError(`remotes: ${nameError}`);
     if (!isObject(value)) throw new ManifestError(`${where} must be a mapping`);
     for (const key of Object.keys(value)) {
       if (!(REMOTE_DEF_KEYS as readonly string[]).includes(key)) {
         throw new ManifestError(`${where}.${key} is not a known field`);
       }
     }
-    if (typeof value.host !== 'string' || !(REMOTE_HOST_PATTERN.test(value.host) || BRACKETED_IPV6_PATTERN.test(value.host))) {
-      throw new ManifestError(`${where}.host must be a hostname or an address, and must not start with -`);
-    }
-    if (typeof value.user !== 'string' || !REMOTE_USER_PATTERN.test(value.user)) {
-      throw new ManifestError(`${where}.user must be a POSIX user name`);
-    }
-    if (value.port !== undefined && (typeof value.port !== 'number' || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535)) {
-      throw new ManifestError(`${where}.port must be a whole number from 1 to 65535`);
-    }
-    if (value.mode !== 'direct' && value.mode !== 'docker') {
-      throw new ManifestError(`${where}.mode must be 'direct' or 'docker'`);
-    }
-    const remoteDir = assertRemoteDir(value.remoteDir, `${where}.remoteDir`);
-    const keyPath = value.keyPath === undefined ? undefined : assertRemoteKeyPath(value.keyPath, `${where}.keyPath`);
-    if (value.allowHostServices !== undefined && typeof value.allowHostServices !== 'boolean') {
-      throw new ManifestError(`${where}.allowHostServices must be a boolean`);
-    }
+    assertRemoteField('host', value.host, `${where}.host`);
+    assertRemoteField('user', value.user, `${where}.user`);
+    assertRemoteField('port', value.port, `${where}.port`);
+    assertRemoteField('mode', value.mode, `${where}.mode`);
+    assertRemoteField('remoteDir', value.remoteDir, `${where}.remoteDir`);
+    assertRemoteField('keyPath', value.keyPath, `${where}.keyPath`);
+    assertRemoteField('allowHostServices', value.allowHostServices, `${where}.allowHostServices`);
     out[name] = {
-      host: value.host,
-      user: value.user,
-      ...(value.port !== undefined ? { port: value.port } : {}),
-      ...(keyPath !== undefined ? { keyPath } : {}),
-      mode: value.mode,
-      remoteDir,
-      ...(value.allowHostServices !== undefined ? { allowHostServices: value.allowHostServices } : {}),
+      host: value.host as string,
+      user: value.user as string,
+      ...(value.port !== undefined ? { port: value.port as number } : {}),
+      ...(value.keyPath !== undefined ? { keyPath: value.keyPath as string } : {}),
+      mode: value.mode as RemoteDef['mode'],
+      remoteDir: value.remoteDir as string,
+      ...(value.allowHostServices !== undefined ? { allowHostServices: value.allowHostServices as boolean } : {}),
     };
   }
   return Object.keys(out).length === 0 ? undefined : out;

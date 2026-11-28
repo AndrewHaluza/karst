@@ -21,6 +21,7 @@ import { validateQuota } from '../../../manifest/validate/quota.js';
 import type { SettingsSection } from '../sections.js';
 import { evidenceErrors, readStallDetection, stallErrors } from './sections/qualityDraft.js';
 import { DEFAULT_START_STATUS } from '../../../workflow/stages/startDefaults.js';
+import { remoteFieldError, type RemoteFieldName } from '../../../manifest/remoteFields.js';
 
 /** A repository field fault resolved to its `name.fieldPath` display key. */
 export interface RepoFieldError {
@@ -117,7 +118,32 @@ export function localFieldErrors(draft: Manifest): Partial<Record<SettingsSectio
     if (errors.file) quality += 1;
     if (errors.whenChanged) quality += 1;
   }
-  return quality === 0 ? {} : { quality };
+  const agents = remoteErrorCount(draft);
+  return {
+    ...(quality === 0 ? {} : { quality }),
+    ...(agents === 0 ? {} : { agents }),
+  };
+}
+
+/** The remote fields the Remotes table edits, checked by the D553 validator. */
+const REMOTE_FIELDS: readonly Exclude<RemoteFieldName, 'name'>[] = [
+  'host', 'user', 'port', 'keyPath', 'mode', 'remoteDir', 'allowHostServices',
+];
+
+/**
+ * The remote field errors in the draft (T1415). The Remotes table writes a
+ * rejected port into the draft, so its error blocks the Agents Save here.
+ */
+function remoteErrorCount(draft: Manifest): number {
+  let count = 0;
+  for (const [name, def] of Object.entries(draft.remotes ?? {})) {
+    if (remoteFieldError('name', name) !== undefined) count += 1;
+    const fields = def as unknown as Readonly<Record<string, unknown>>;
+    for (const field of REMOTE_FIELDS) {
+      if (remoteFieldError(field, fields[field]) !== undefined) count += 1;
+    }
+  }
+  return count;
 }
 
 /** The first tab (in nav order) holding a local field error, or null. */

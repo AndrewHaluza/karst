@@ -16,10 +16,10 @@ import {
   type InsideLiveView,
   type InsideProcessView,
   type InsideStageKey,
-  type InsideNowView,
   type InsideStageView,
   type TypedInsideAction,
 } from '../../model/inside/types.js';
+import type { CiNowView } from '../../model/inside/ciNow.js';
 import { scopeProcesses, implementationSessionProcess } from '../../model/inside/index.js';
 import {
   uatProcesses,
@@ -135,7 +135,7 @@ export interface InsideViewsInput {
   deliver?: DeliverRowInput | null;
   ciOpen?: boolean;
   ciWaiting?: boolean;
-  ciNow?: InsideNowView | undefined;
+  ciNow?: CiNowView | undefined;
   reviewBlockingSeverity?: Severity | 'none';
   testerBlockingSeverity?: Severity | 'none';
   reviewStallDetection?: ReviewStallDetection;
@@ -404,7 +404,7 @@ export function buildInsideViews(input: InsideViewsInput): Record<InsideStageKey
       consoleFor('review', cellOf),
       reviewRoundSwitcher,
     ),
-    ship: withNow(stageView(
+    ship: withCiNow(stageView(
       'ship',
       cellOf('ship'),
       shipProcesses({
@@ -435,7 +435,7 @@ export function buildInsideViews(input: InsideViewsInput): Record<InsideStageKey
       now,
       undefined,
       shipRoundSwitcher,
-    ), ciNow),
+    ), ciNow, autofix?.state === 'pending'),
     done: doneStageView(
       cellOf('done'),
       doneReceipt({
@@ -487,9 +487,38 @@ function liveFor(processes: readonly InsideProcessView[]): InsideLiveView | unde
   };
 }
 
-/** The ship view with its Now line, when the host states one (T1140). */
-function withNow(view: InsideStageView, ciNow: InsideNowView | undefined): InsideStageView {
-  return ciNow ? { ...view, now: ciNow } : view;
+/**
+ * The ship view while GitHub CI alone waits (T1422): the CI line takes the
+ * header's live slot, and every open Merge row states the step after it.
+ *
+ * A running ship step keeps its own live line. The Merge row and a pending
+ * Auto-fix row read `run` during the CI wait (T1140) precisely BECAUSE CI
+ * waits, so neither counts as an own step — otherwise the CI line could never
+ * appear in the state it describes. `autofixPending` is the caller's exact
+ * reading of the Auto-fix row state (`autofix.state === 'pending'`).
+ *
+ * Returns new objects; the input view and its rows are never mutated.
+ */
+export function withCiNow(view: InsideStageView, ciNow: CiNowView | undefined, autofixPending: boolean): InsideStageView {
+  if (!ciNow) return view;
+  const shipStepRuns = view.processes.some(
+    (p) => p.status === 'run' && p.id !== 'merge' && !(p.kind === 'autofix' && autofixPending),
+  );
+  const processes = view.processes.map((p) => {
+    if (p.id !== 'merge' || p.evidence?.kind !== 'rows') return p;
+    return {
+      ...p,
+      evidence: {
+        ...p.evidence,
+        rows: p.evidence.rows.map((row) =>
+          (row.status === 'run' || row.status === 'wait') && row.label.endsWith(' · open')
+            ? { ...row, detail: row.detail ? `${row.detail} · ${ciNow.mergeNext}` : ciNow.mergeNext }
+            : row,
+        ),
+      },
+    };
+  });
+  return { ...view, ...(shipStepRuns ? {} : { live: ciNow.live }), processes };
 }
 
 /** One inside stage's presentation shell around its ordered processes. */
