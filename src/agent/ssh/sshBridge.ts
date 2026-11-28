@@ -140,27 +140,45 @@ function tail(text: string): string {
  * the host counts from the same byte.
  */
 export function bridgeTailScript(remoteFile: string, offset: number): string {
-  return tailScriptFor(sshQuote(remoteFile), offset);
+  return tailScriptFor(sshQuote(remoteFile), offset, true);
 }
 
 /**
  * The same script over a shell EXPRESSION (`"$HOME"/…`, already quoted as a
  * whole): used by the codex rollout tree, whose root is the remote home.
  */
-export function tailScriptFor(fileExpr: string, offset: number): string {
+export function tailScriptFor(fileExpr: string, offset: number, notices = false): string {
   const n = Number.isFinite(offset) && offset > 0 ? Math.trunc(offset) : 0;
+  // A line stream merges the tail notices into stdout, so a truncation notice
+  // arrives in order with the bytes (see `tailNotice`). A byte-exact stream never does.
+  const merge = notices ? ' 2>&1' : '';
   const lines = ['# karst-ssh-bridge-tail', `f=${fileExpr}`];
   if (n === 0) {
-    lines.push('printf "KARST_TAIL_OFFSET=0\\n"', 'exec tail -c +1 -F "$f"');
+    lines.push('printf "KARST_TAIL_OFFSET=0\\n"', `exec tail -c +1 -F "$f"${merge}`);
     return lines.join('\n');
   }
   lines.push(
     's=$(wc -c < "$f" 2>/dev/null || echo 0)',
-    `if [ "$s" -lt ${String(n)} ]; then printf "KARST_TAIL_OFFSET=0\\n"; exec tail -c +1 -F "$f"; fi`,
+    `if [ "$s" -lt ${String(n)} ]; then printf "KARST_TAIL_OFFSET=0\\n"; exec tail -c +1 -F "$f"${merge}; fi`,
     `printf "KARST_TAIL_OFFSET=${String(n)}\\n"`,
-    `exec tail -c +${String(n + 1)} -F "$f"`,
+    `exec tail -c +${String(n + 1)} -F "$f"${merge}`,
   );
   return lines.join('\n');
+}
+
+/** GNU `tail -F` after it starts the file again from byte 0 (a truncation, or a new file at the path). */
+const TAIL_RESET_RE = /tail: .+(?:: file truncated| has (?:appeared|been replaced);\s+following new file)$/;
+const TAIL_NOTICE_PREFIX = 'tail: ';
+
+/**
+ * A `tail -F` notice in a merged line stream: never file content, so it never
+ * counts toward the offset. `reset` is true when tail starts the file again
+ * from byte 0. A reset notice can follow a partial line of the old file, so it
+ * may sit at the end of a line; any other notice starts the line.
+ */
+export function tailNotice(line: string): { readonly reset: boolean } | undefined {
+  if (TAIL_RESET_RE.test(line)) return { reset: true };
+  return line.startsWith(TAIL_NOTICE_PREFIX) ? { reset: false } : undefined;
 }
 
 export interface SshBridgeForwarderOptions {
@@ -347,7 +365,7 @@ class ActiveForwarder {
         continue;
       }
       const offset = this.offsets.offsets[spec.key] ?? 0;
-      const argv = sshArgv(this.opts.remote, controlDir, tailScriptFor(spec.remoteExpr, offset));
+      const argv = sshArgv(this.opts.remote, controlDir, tailScriptFor(spec.remoteExpr, offset, !spec.byteExact));
       attempt = 0;
       await this.streamOnce(spec, argv, offset);
       if (this.stopped || this.aborted()) return;
@@ -569,6 +587,15 @@ class ActiveForwarder {
         }
         for (let nl = carry.indexOf(NEWLINE); nl !== -1; nl = carry.indexOf(NEWLINE)) {
           const line = carry.subarray(0, nl);
+          const notice = tailNotice(line.toString('utf8'));
+          if (notice !== undefined) {
+            carry = carry.subarray(nl + 1);
+            this.dbg(`forwarder ${spec.key}: remote: ${tail(line.toString('utf8'))}`);
+            // A reset: the next byte is offset 0 of the new file. Else the notice
+            // line is not file content, so the offset skips its bytes.
+            base = notice.reset ? carry.length - received : base - (nl + 1);
+            continue;
+          }
           if (line.length > 0 && !(await append(line))) {
             // The carry still starts at this line, so the persisted offset is its first byte.
             stalled = true;

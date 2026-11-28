@@ -13,6 +13,8 @@ import { sandboxMarkerCommand } from '../sandboxInstructions.js';
 import { recordRemoteTrust } from './remoteTrust.js';
 import {
   bridgeTailScript,
+  tailNotice,
+  tailScriptFor,
   bridgeUploadFiles,
   startSshBridgeForwarder,
   stopAllSshBridgeForwarders,
@@ -168,6 +170,37 @@ describe('bridgeTailScript', () => {
     expect(script).toContain('wc -c');
     expect(script).toContain('KARST_TAIL_OFFSET=0');
   });
+
+  it('merges the tail notices into stdout for the line stream, never for a byte-exact stream', () => {
+    for (const offset of [0, 41]) {
+      const lines = bridgeTailScript(`${RUN_DIR}/events.ndjson`, offset).split('\n').filter((l) => l.includes('exec tail'));
+      expect(lines.length).toBeGreaterThan(0);
+      for (const l of lines) expect(l).toMatch(/-F "\$f" 2>&1(; fi)?$/);
+      expect(tailScriptFor('"$HOME"/x.jsonl', offset)).not.toContain('2>&1');
+    }
+  });
+});
+
+describe('tailNotice', () => {
+  it.each([
+    ["tail: /srv/e.ndjson: file truncated", true],
+    ["{\"a\":tail: /srv/e.ndjson: file truncated", true],
+    ["tail: '/srv/e.ndjson' has appeared;  following new file", true],
+    ["tail: '/srv/e.ndjson' has been replaced;  following new file", true],
+    ["tail: cannot open '/srv/e.ndjson' for reading: No such file or directory", false],
+    ["tail: '/srv/e.ndjson' has become inaccessible: No such file or directory", false],
+  ])('%s is a notice (reset=%s)', (line, reset) => {
+    expect(tailNotice(line)).toEqual({ reset });
+  });
+
+  it.each([
+    '{"a":1}',
+    '{"m":"tail: x: file truncated"}',
+    ' tail: x',
+    '{"x":1} tail: x: file truncated and more',
+  ])('%s is content', (line) => {
+    expect(tailNotice(line)).toBeUndefined();
+  });
 });
 
 describe('startSshBridgeForwarder', () => {
@@ -261,6 +294,38 @@ describe('startSshBridgeForwarder', () => {
     await stopSshBridgeForwarder(TICKET);
     const state = JSON.parse(await readFile(join(stateDir, `${String(TICKET)}.ssh-forward.json`), 'utf8')) as { offsets: Record<string, number> };
     expect(state.offsets['events.ndjson']).toBe(8);
+  });
+
+  it('a live truncation in one stream restarts the offset at 0 and a notice line never counts', async () => {
+    const logged: string[] = [];
+    const ssh = new FakeSsh((stream, index) => {
+      if (index === 1) {
+        stream.push('KARST_TAIL_OFFSET=0\n{"a":1}\n{"b":2}\n');
+        stream.push("tail: cannot open 'x' for reading: No such file or directory\n");
+        stream.push(`tail: ${RUN_DIR}/events.ndjson: file truncated\n{"c":3}\n`);
+      }
+    });
+    await recordRemoteTrust(trustDir, NAME, REMOTE);
+    await start(ssh, { debug: (m: string) => logged.push(m) });
+    await waitFor(async () => (await hostLines()).length === 3, 'the line after the live truncation');
+    expect(await hostLines()).toEqual(['{"a":1}', '{"b":2}', '{"c":3}']);
+    await stopSshBridgeForwarder(TICKET);
+    const state = JSON.parse(await readFile(join(stateDir, `${String(TICKET)}.ssh-forward.json`), 'utf8')) as { offsets: Record<string, number> };
+    // The new file holds only `{"c":3}\n` (8 bytes): the old 16 bytes and the notices never count.
+    expect(state.offsets['events.ndjson']).toBe(8);
+    expect(logged.join('\n')).toContain('forwarder events.ndjson: remote: tail: ');
+  });
+
+  it('a notice that is not a reset skips only its own bytes', async () => {
+    const ssh = new FakeSsh((stream, index) => {
+      if (index === 1) stream.push("KARST_TAIL_OFFSET=0\n{\"a\":1}\ntail: 'f' has become inaccessible: No such file or directory\n{\"b\":2}\n");
+    });
+    await recordRemoteTrust(trustDir, NAME, REMOTE);
+    await start(ssh);
+    await waitFor(async () => (await hostLines()).length === 2, 'both lines');
+    await stopSshBridgeForwarder(TICKET);
+    const state = JSON.parse(await readFile(join(stateDir, `${String(TICKET)}.ssh-forward.json`), 'utf8')) as { offsets: Record<string, number> };
+    expect(state.offsets['events.ndjson']).toBe(16);
   });
 
   it('abort stops the stream and never reconnects', async () => {
