@@ -34,6 +34,7 @@ import {
   remoteTarget,
   removeRemote,
   renameRemote,
+  withoutField,
   writeRemote,
 } from './remoteDraft.js';
 
@@ -70,7 +71,7 @@ export function RemotesPanel() {
     setPortText((current) => ({ ...current, [name]: text }));
     const port = portFromText(text);
     if (text.trim() !== '' && remoteFieldError('port', port) !== undefined) return;
-    const { port: _previousPort, ...next } = def;
+    const next = withoutField(def, 'port');
     edit((current) => writeRemote(current, name, port === undefined ? next : { ...next, port }));
   };
 
@@ -208,7 +209,7 @@ export function RemotesPanel() {
                       value: def.keyPath ?? '',
                       placeholder: '~/.ssh/id_ed25519',
                       onChange: (value) => {
-                        const { keyPath: _previousKey, ...next } = def;
+                        const next = withoutField(def, 'keyPath');
                         edit((current) => writeRemote(current, name, value === '' ? next : { ...next, keyPath: value }));
                       },
                     }}
@@ -247,7 +248,7 @@ export function RemotesPanel() {
                       name: `f-remote-allowHostServices-${name}`,
                       checked: def.allowHostServices === true,
                       onChange: (checked) => {
-                        const { allowHostServices: _previousAllow, ...next } = def;
+                        const next = withoutField(def, 'allowHostServices');
                         edit((current) => writeRemote(current, name, checked ? { ...next, allowHostServices: true } : next));
                       },
                     }}

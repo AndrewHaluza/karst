@@ -290,7 +290,6 @@ export const RuntimeStrip = memo(function RuntimeStrip() {
   const dotClass = interrupted ? 'rs-dot interrupted' : running ? 'rs-dot running' : 'rs-dot idle';
   const stateClass = interrupted ? 'rs-state interrupted' : running ? 'rs-state running' : 'rs-state';
   const secondary = sandbox ? secondaryText(sandbox) : null;
-  const host = sandbox?.backend === 'host';
   const shell = sandbox?.shell ?? { available: false, why: 'No sandbox yet' };
 
   return (

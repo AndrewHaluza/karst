@@ -13,6 +13,7 @@ import {
   remoteTarget,
   removeRemote,
   renameRemote,
+  withoutField,
   writeRemote,
 } from './remoteDraft.js';
 
@@ -81,5 +82,15 @@ describe('remoteDraft', () => {
     expect(portFromText(' 22 ')).toBe(22);
     expect(Number.isNaN(portFromText('1e3') as number)).toBe(true);
     expect(Number.isNaN(portFromText('0x10') as number)).toBe(true);
+  });
+});
+
+describe('withoutField', () => {
+  it('drops only the named field and keeps every other field', () => {
+    const def = { ...DEVBOX, port: 2222, keyPath: '~/.ssh/k', allowHostServices: true } as RemoteDef;
+    const out = withoutField(def, 'port');
+    expect('port' in out).toBe(false);
+    expect(out).toEqual({ host: DEVBOX.host, user: DEVBOX.user, mode: DEVBOX.mode, remoteDir: DEVBOX.remoteDir, keyPath: '~/.ssh/k', allowHostServices: true });
+    expect(def.port).toBe(2222);
   });
 });

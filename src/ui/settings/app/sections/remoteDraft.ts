@@ -55,6 +55,11 @@ function withBackends(manifest: Manifest, backends: AgentBackends | undefined): 
     : { ...next, agentBackends: backends };
 }
 
+/** A copy of the remote without one optional field; the other fields stay. */
+export function withoutField(def: RemoteDef, field: 'port' | 'keyPath' | 'allowHostServices'): RemoteDef {
+  return Object.fromEntries(Object.entries(def).filter(([key]) => key !== field)) as RemoteDef;
+}
+
 /** Replace one remote; an absent map gains the entry. */
 export function writeRemote(manifest: Manifest, name: string, def: RemoteDef): Manifest {
   return { ...manifest, remotes: { ...(manifest.remotes ?? {}), [name]: def } };
