@@ -68,13 +68,17 @@ describe('Inside — the shell', () => {
     expect(q('[data-stage-menu="ship"]')).not.toBeNull();
   });
 
-  it('draws the Now line as its own region under the header, wrapping, with the PR number whole (T1140)', () => {
-    const now = { now: 'Now: GitHub CI runs on extention #1090 — 13 of 14 passed, 1 pending. Nothing for you to do.', next: 'Next: all green → Merge. A red check → you choose.' };
-    mountInside(insideState({ stageCurrent: 'ship', views: { ship: view('ship', { title: 'Ship', now }) } }));
-    const region = must('[data-region="inside-now"]');
-    expect(text(region)).toContain('#1090');
-    expect(all('[data-region="inside-now"] p').map((p) => text(p))).toEqual([now.now, now.next]);
-    expect(must('.inside-head').nextElementSibling).toBe(region);
+  it('states the CI wait in the header live slot, with no Now block (T1422)', () => {
+    const live = { status: 'run', label: 'GitHub CI', detail: 'extention #1090 · 13 of 14 passed, 1 pending' };
+    mountInside(insideState({ stageCurrent: 'ship', views: { ship: view('ship', { title: 'Ship', live }) } }));
+    const slot = must('.inside-live');
+    expect(slot.classList.contains('run')).toBe(true);
+    expect(slot.querySelector('.glyph.run')!.getAttribute('aria-label')).toBe('running');
+    expect(text(slot.querySelector('strong'))).toBe('GitHub CI');
+    expect(text(slot.querySelector('.live-copy'))).toBe('extention #1090 · 13 of 14 passed, 1 pending');
+    expect(slot.querySelector('.live-copy')!.getAttribute('aria-label')).toBe('extention #1090 · 13 of 14 passed, 1 pending');
+    expect(q('[data-region="inside-now"]')).toBeNull();
+    expect(q('.inside-now')).toBeNull();
     cleanupInside();
     mountInside(insideState({ stageCurrent: 'ship', views: { ship: view('ship', { title: 'Ship' }) } }));
     expect(q('[data-region="inside-now"]')).toBeNull();

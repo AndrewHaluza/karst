@@ -382,8 +382,8 @@ export function buildDashboardState(
     deliver: deliverRowInput(undelivered, withDeliverWait(deliverAuto, liveGates?.ship) ?? undefined),
     ciOpen: autofixReading.ciOpen,
     ciWaiting: autofixReading.ciWaiting,
-    // Only while nothing needs the user: the line says "Nothing for you to do" (T1140).
-    ...(blocked ? {} : { ciNow: ciNowView({ waiting: autofixReading.ciWaitingPrs, autofixEffective: autofixReading.slice.effective }) }),
+    // Only while nothing needs the user: CI alone runs and the header states it (T1140, T1422).
+    ...(blocked ? {} : { ciNow: ciNowView({ waiting: autofixReading.ciWaitingPrs }) }),
   });
 
   const draft = getProposalForTicket(store, ticket.id);

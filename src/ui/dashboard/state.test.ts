@@ -442,7 +442,7 @@ describe('buildDashboardState', () => {
     expect(build({ hostAhead: 1, sandboxAhead: 2 }).available).toBe(false);
   });
 
-  it('states the Inside ship Now line only while CI alone waits and nothing needs the user (T1140)', () => {
+  it('states the Inside ship CI wait in the header live slot and on the open Merge row (T1140, T1422)', () => {
     const t = createTicket(store, { key: 'NOW-1', title: 'ci wait' });
     for (const from of ['scope', 'impl', 'uat', 'review'] as const) transition(store, t.id, from, { kind: 'passed' });
     setStage(store, t.id, 'ship', { status: 'running', startedAt: '2026-08-09T10:00:00.000Z' });
@@ -450,13 +450,15 @@ describe('buildDashboardState', () => {
     store.db.prepare('INSERT INTO prs (ticket_id, repo, number, url, status, head_ref, base_ref, checks) VALUES (?, ?, 5, ?, ?, ?, ?, ?)')
       .run(t.id, 'r', 'https://github.com/o/r/pull/5', 'open', 'feat/x', 'develop', checks({}));
     const ship = () => buildDashboardState(store, t.id).insideViews.ship;
-    expect(ship().now?.now).toBe('Now: GitHub CI runs on r #5 — 13 of 14 passed, 1 pending. Nothing for you to do.');
-    expect(ship().now?.next).toContain('Next: all green → Merge.');
-    expect(ship().processes.find((p) => p.id === 'merge')?.status).toBe('run');
+    const merge = () => ship().processes.find((p) => p.id === 'merge');
+    expect(ship().live).toEqual({ status: 'run', label: 'GitHub CI', detail: 'r #5 · 13 of 14 passed, 1 pending' });
+    expect(merge()?.status).toBe('run');
+    expect(merge()?.evidence).toMatchObject({ kind: 'rows', rows: [{ label: 'r · open', detail: '#5 · not merged yet · after CI is green' }] });
     store.db.prepare('UPDATE prs SET checks = ?').run(checks({ state: 'unknown' }));
-    expect(ship().now).toBeUndefined();
+    expect(ship().live?.label).toBe('Merge');
+    expect(merge()?.evidence).toMatchObject({ kind: 'rows', rows: [{ label: 'r · open', detail: '#5 · not merged yet' }] });
     store.db.prepare('UPDATE prs SET checks = ?').run(checks({ state: 'failing', failed: 1, pending: 0 }));
-    expect(ship().now).toBeUndefined();
+    expect(ship().live?.label).toBe('Merge');
   });
 
   it('marks only the PR whose own repo lacks commits as unpushed (per-repo count)', () => {

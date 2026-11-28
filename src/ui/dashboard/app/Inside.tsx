@@ -41,7 +41,7 @@ function LiveLine({ stage, live }: { readonly stage: string; readonly live: Fram
       {live.detail ? (
         <>
           <span className="sep">·</span>
-          <span className="live-copy" title={live.detail}>{live.detail}</span>
+          <span className="live-copy" title={live.detail} aria-label={live.detail}>{live.detail}</span>
         </>
       ) : null}
       {/* The running operation's AI identity, so it does not appear only once the step finishes. */}
@@ -102,13 +102,6 @@ function Block({ stage, memory }: { readonly stage: string; readonly memory: Ins
           )}
           {anyMenu ? <StageMenu key={selection.epoch} stageKey={view.stageKey} menu={menu} main={main} /> : null}
         </div>
-        {/* Ship only: who works now and what comes next while GitHub CI alone waits (T1140). It wraps; the PR number never truncates. */}
-        {view.now ? (
-          <div className="inside-now" data-region="inside-now">
-            <p>{view.now.now}</p>
-            <p>{view.now.next}</p>
-          </div>
-        ) : null}
         {/* ONE slot for the round row and its caption, so the ledger keeps its sibling position (layout ledger keys are nth-child paths). */}
         {(view.attempts?.length ?? 0) >= 2 || view.attemptNote ? (
           <div className="attempt-slot">
