@@ -3,7 +3,7 @@ import { buildChannelMap, type ChannelMapView } from './channelMap.js';
 import type { AgentProvider, ApproachDef, Manifest, OutputDef } from '../../manifest/types.js';
 import { IMPLEMENTED_PROVIDERS } from '../../agent/provider.js';
 import { pendingOutputViews, type PendingOutputsView } from '../../approaches/pendingOutputs.js';
-import type { BackendStatus } from '../../agent/effectiveBackend.js';
+import type { BackendStatus, SshBackendStatus } from '../../agent/effectiveBackend.js';
 import { sortAgentRowsByProvenance } from './agentGrouping.js';
 import {
   bundledModelCatalog,
@@ -133,6 +133,12 @@ export interface SettingsState {
 export interface BackendStatuses {
   readonly sbx: BackendStatus;
   readonly docker: BackendStatus;
+  /**
+   * Readiness of EVERY declared ssh remote, keyed by remote name (D825/D827).
+   * Always set by `probeBackends`; optional only because the doctor's probe seam
+   * does not need the ssh half.
+   */
+  readonly ssh?: Readonly<Record<string, SshBackendStatus>>;
 }
 
 /** Build the initial settings state from a manifest (valid or last-known). */

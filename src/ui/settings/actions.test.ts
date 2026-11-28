@@ -122,6 +122,26 @@ describe('settings actions — browseRepoPath', () => {
   });
 });
 
+describe('settings actions — checkBackends', () => {
+  it('probes the SAVED manifest remotes and posts the status', async () => {
+    const status = {
+      sbx: { ok: true as const },
+      docker: { ok: true as const },
+      ssh: { devbox: { ok: false as const, reason: 'ssh remote devbox not confirmed', facts: {} } },
+    };
+    const probeBackends = vi.fn(async () => status);
+    const manifest: Manifest = {
+      ...VALID,
+      remotes: { devbox: { host: 'devbox.example.com', user: 'karst', mode: 'direct', remoteDir: '/srv/karst' } },
+      agentBackends: { claude: 'ssh:devbox' },
+    };
+    const { actions, posted } = harness({ probeBackends, loadState: () => ({ manifest, error: null }) });
+    await actions.checkBackends({ sbx: false, docker: false, ssh: true });
+    expect(probeBackends).toHaveBeenCalledWith({ sbx: false, docker: false, ssh: true }, manifest.remotes, manifest.agentBackends);
+    expect(posted).toContainEqual({ type: 'backend-status', status });
+  });
+});
+
 describe('settings actions — validate', () => {
   it('posts ok:true for a valid draft', () => {
     const { actions, posted } = harness();

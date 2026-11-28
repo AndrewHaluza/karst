@@ -360,6 +360,7 @@ import { isRemoteTrusted, readRemoteTrust } from './agent/ssh/remoteTrust.js';
 import { readExistingInstallId, readOrCreateInstallId } from './agent/ssh/sshNames.js';
 import type { SshRunnerDeps } from './extension/ops/sshRunnerFor.js';
 import { NODE_SSH_PROCESS } from './agent/ssh/sshProcess.js';
+import { sshControlDir } from './agent/ssh/sshControlDir.js';
 import { createTunnelDeps, windowTunnelRegistry } from './agent/ssh/sshTunnels.js';
 import { hasRunningSandboxService, sshTunnelReattachTickets } from './extension/ops/sshTunnelReattach.js';
 import { confirmRemoteTrust, sshRemoteFor } from './extension/ops/sshTrustOps.js';
@@ -2505,7 +2506,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return true;
       },
       clearToken: (): Promise<void> => clearToken(context),
-      probeBackends: (want) => probeBackends(want, (m) => logger.debug(m)),
+      // The ssh half runs trust first: only a declared, confirmed remote gets
+      // an ssh connection; the control dir is the one every ssh step uses.
+      probeBackends: (want, remotes, backends) =>
+        probeBackends(want, (m) => logger.debug(m), {
+          remotes,
+          trustDir: storageDir,
+          controlDir: sshControlDir(),
+          ...(backends ? { backends } : {}),
+        }),
       hasToken: (): Promise<boolean> => hasToken(context),
       // Native folder picker for a repository's repoPath (§ settings). No
       // validation here — whatever the user picks is just text in the field,

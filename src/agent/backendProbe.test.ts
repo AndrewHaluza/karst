@@ -2,11 +2,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { dockerKillContext, probeDockerDisk, probeDockerImageDisk, probeDockerMemory, probeRemoteDisk, probeRemoteWorkspaces, type RemoteProbeContext } from './backendProbe.js';
+import { dockerKillContext, probeBackends, probeDockerDisk, probeDockerImageDisk, probeDockerMemory, probeRemoteDisk, probeRemoteWorkspaces, type RemoteProbeContext } from './backendProbe.js';
 import type { SbxProcess } from './sbx/sbxProcess.js';
 import { fakeSshProcess } from './ssh/fakeSshProcess.js';
 import { remoteTrustKey } from './ssh/remoteTrust.js';
 import { sshProjectPrefix } from './ssh/sshNames.js';
+import { noTmuxWarning } from './ssh/sshPreflight.js';
 import type { RemoteDef } from '../manifest/types.js';
 
 const REMOTE: RemoteDef = { host: 'devbox.example.com', user: 'karst', mode: 'direct', remoteDir: '/srv/karst' };
@@ -88,6 +89,113 @@ describe('probeRemoteWorkspaces', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+/** The preflight script's `key=value` facts; `undefined` drops the line. */
+function preflightFacts(overrides: Record<string, string | undefined> = {}): string {
+  const values: Record<string, string | undefined> = {
+    os: 'Linux',
+    uid: '1000',
+    gid: '1000',
+    git: 'git version 2.47.3',
+    setsid: 'yes',
+    setsidW: 'yes',
+    tmux: 'yes',
+    node: 'v22.11.0',
+    remoteDirStat: '1000 700',
+    allowTcpForwarding: 'yes',
+    freeKb: '52428800',
+    coreBin: '/usr/local/bin/claude',
+    coreVersion: '2.0.1',
+    ...overrides,
+  };
+  return `${Object.entries(values).filter((e): e is [string, string] => e[1] !== undefined).map(([k, v]) => `${k}=${v}`).join('\n')}\n`;
+}
+
+describe('probeBackends · ssh', () => {
+  const NOTHING = { sbx: false, docker: false, ssh: true } as const;
+  const noDebug = (): void => undefined;
+  const controlDir = '/tmp/karst-ssh-probe/';
+  const ensureControlDir = async (): Promise<{ readonly ok: true }> => ({ ok: true });
+
+  it('an unconfirmed remote is not confirmed and makes zero ssh calls', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'karst-backend-probe-'));
+    const ssh = fakeSshProcess({ 'karst-ssh-preflight': { stdout: preflightFacts() } });
+    try {
+      const out = await probeBackends(NOTHING, noDebug, { remotes: { devbox: REMOTE }, trustDir: dir, controlDir, ssh, ensureControlDir });
+      expect(out.ssh).toEqual({ devbox: { ok: false, reason: 'ssh remote devbox not confirmed', facts: {} } });
+      expect(ssh.calls).toHaveLength(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a trusted remote runs the preflight and keeps its facts', async () => {
+    const dir = trustedDir();
+    const ssh = fakeSshProcess({ 'karst-ssh-preflight': { stdout: preflightFacts() } });
+    try {
+      const out = await probeBackends(NOTHING, noDebug, { remotes: { devbox: REMOTE }, trustDir: dir, controlDir, ssh, ensureControlDir });
+      expect(out.ssh?.devbox).toMatchObject({ ok: true, warnings: [], facts: { tmux: true, coreBin: '/usr/local/bin/claude' } });
+      expect(ssh.calls).toHaveLength(1);
+      expect(ssh.calls[0]!.args.at(-1)).toContain("command -v '\\''claude'\\''");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a direct preflight probes the core this remote serves', async () => {
+    const dir = trustedDir();
+    const ssh = fakeSshProcess({ 'karst-ssh-preflight': { stdout: preflightFacts({ coreBin: '/usr/bin/opencode' }) } });
+    try {
+      await probeBackends(NOTHING, noDebug, {
+        remotes: { devbox: REMOTE }, trustDir: dir, controlDir, ssh, ensureControlDir, backends: { opencode: 'ssh:devbox' },
+      });
+      expect(ssh.calls[0]!.args.at(-1)).toContain("command -v '\\''opencode'\\''");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a preflight warning under an ok status (no tmux)', async () => {
+    const dir = trustedDir();
+    const ssh = fakeSshProcess({ 'karst-ssh-preflight': { stdout: preflightFacts({ tmux: 'no' }) } });
+    try {
+      const out = await probeBackends(NOTHING, noDebug, { remotes: { devbox: REMOTE }, trustDir: dir, controlDir, ssh, ensureControlDir });
+      expect(out.ssh?.devbox).toMatchObject({ ok: true, warnings: [noTmuxWarning('devbox')] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a failed preflight with no facts', async () => {
+    const dir = trustedDir();
+    const ssh = fakeSshProcess({ 'karst-ssh-preflight': { stdout: preflightFacts({ os: 'Darwin' }) } });
+    try {
+      const out = await probeBackends(NOTHING, noDebug, { remotes: { devbox: REMOTE }, trustDir: dir, controlDir, ssh, ensureControlDir });
+      expect(out.ssh?.devbox).toEqual({ ok: false, reason: 'ssh devbox: remote OS Darwin not supported', facts: {} });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('has one entry for every declared remote', async () => {
+    const dir = trustedDir();
+    const ssh = fakeSshProcess({ 'karst-ssh-preflight': { stdout: preflightFacts() } });
+    const other: RemoteDef = { ...REMOTE, host: 'other.example.com' };
+    try {
+      const out = await probeBackends(NOTHING, noDebug, { remotes: { devbox: REMOTE, other }, trustDir: dir, controlDir, ssh, ensureControlDir });
+      expect(Object.keys(out.ssh ?? {})).toEqual(['devbox', 'other']);
+      expect(out.ssh?.other).toMatchObject({ ok: false, reason: 'ssh remote other not confirmed' });
+      expect(ssh.calls).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('declares no remotes when the caller has none', async () => {
+    const out = await probeBackends(NOTHING, noDebug, { remotes: {}, trustDir: '/nowhere', controlDir, ensureControlDir });
+    expect(out.ssh).toEqual({});
   });
 });
 

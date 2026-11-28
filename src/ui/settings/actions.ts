@@ -1,6 +1,6 @@
 import { presetSlotCatalogWarnings, validatePresetSlotEfforts } from '../../agent/presetSlotEfforts.js';
-import type { BackendWant } from '../../agent/backendChoices.js';
-import type { ApproachDef, Manifest, OutputDef } from '../../manifest/types.js';
+import type { AgentBackends, BackendWant } from '../../agent/backendChoices.js';
+import type { ApproachDef, Manifest, OutputDef, RemoteDef } from '../../manifest/types.js';
 import { withAcceptedOutputs } from '../../approaches/pendingOutputs.js';
 import { validateManifest, ManifestError } from '../../manifest/schema.js';
 import { installCommandFor } from '../../approaches/fetch.js';
@@ -96,8 +96,12 @@ export interface SettingsActionsDeps {
   setToken(): Promise<boolean>;
   /** Clear the stored ClickUp token. */
   clearToken(): Promise<void>;
-  /** Probe sbx/docker readiness for the Agents backend selector (arch:AC-32). */
-  probeBackends?(want: BackendWant): Promise<BackendStatuses>;
+  /**
+   * Probe sbx/docker/ssh readiness for the Agents backend selector
+   * (arch:AC-32): the manifest's declared `remotes` and its `agentBackends` map
+   * select what the ssh half checks (D825).
+   */
+  probeBackends?(want: BackendWant, remotes: Readonly<Record<string, RemoteDef>>, backends: AgentBackends | undefined): Promise<BackendStatuses>;
   /** Whether a ClickUp token is currently stored (drives the state flag). */
   hasToken(): Promise<boolean>;
   /** Write an agent file's full body under agentsDir (create or overwrite). */
@@ -557,7 +561,11 @@ export function buildSettingsActions(deps: SettingsActionsDeps): SettingsActions
       async checkBackends(want: BackendWant): Promise<void> {
         if (!deps.probeBackends) return;
         try {
-          ctx.post({ type: 'backend-status', status: await deps.probeBackends(want) });
+          // The ssh half reads the SAVED manifest: the probe never opens ssh for
+          // a remote the file does not declare, and it runs only on this message.
+          const loaded = deps.loadState();
+          const status = await deps.probeBackends(want, loaded.manifest.remotes ?? {}, loaded.manifest.agentBackends);
+          ctx.post({ type: 'backend-status', status });
         } catch (e) {
           ctx.post({ type: 'error', message: errorMessage(e) });
         }
