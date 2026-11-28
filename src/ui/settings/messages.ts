@@ -51,6 +51,13 @@ export type SettingsWebviewMessage =
   | { type: 'clear-token' }
   /** Re-probe sbx/docker readiness; the host answers with `backend-status`. */
   | { type: 'check-backends'; want: BackendWant }
+  /**
+   * Ask (host-side, modal) and store the trust record for one declared ssh
+   * remote (D553). An unconfirmed remote runs no ssh, so its status row offers
+   * this confirm instead. The host re-probes on an accept and answers with
+   * `backend-status`.
+   */
+  | { type: 'confirm-remote'; name: string }
   | { type: 'set-approach-enabled'; id: string; enabled: boolean }
   | { type: 'set-agent-enabled'; name: string; enabled: boolean }
   | { type: 'save-agent-file'; name: string; body: string }
@@ -134,9 +141,10 @@ export type SettingsHostMessage =
  *   from the manifest draft (a `save`, so it carries no dedicated message type —
  *   the draft-local members below are in the same position);
  * - the draft-local removes, which discard a preset, a repository service, a
- *   service port/binding/dependency/signal, a gate override or a gate override
- *   entry. These never cross postMessage — they edit the draft in the webview —
- *   but they are irreversible discard controls and get the same treatment.
+ *   service port/binding/dependency/signal, a gate override, a gate override
+ *   entry or a declared ssh remote. These never cross postMessage — they edit
+ *   the draft in the webview — but they are irreversible discard controls and
+ *   get the same treatment.
  *
  * `messages.destructive.test.ts` pins this list against the vanilla markup in
  * BOTH directions, so neither a new danger control nor a new irreversible message
@@ -164,6 +172,9 @@ export const DESTRUCTIVE_ACTIONS = [
   'remove-ship-exclude',
   'remove-gate',
   'remove-override',
+  // A declared ssh remote (T1387/D825): a draft-local remove that also clears
+  // every `agentBackends.<core> = ssh:<name>` choice, so a Save stays valid.
+  'remove-remote',
 ] as const;
 
 /** One member of the closed destructive taxonomy. */
@@ -211,6 +222,8 @@ export interface SettingsActions {
   /** Clear the stored ClickUp token. */
   clearToken(): void | Promise<void>;
   checkBackends(want: BackendWant): void | Promise<void>;
+  /** Confirm one declared ssh remote (D553) and re-probe on an accept. */
+  confirmRemote(name: string): void | Promise<void>;
   /** Flip an approach's `enabled` flag in the manifest and persist. */
   setApproachEnabled(id: string, enabled: boolean): void | Promise<void>;
   /** Flip an agent's `enabled` flag (manifest `agents[name]`) and persist. */
@@ -296,6 +309,8 @@ export function parseSettingsMessage(raw: unknown): SettingsWebviewMessage | nul
         && typeof (raw.want as BackendWant).sbx === 'boolean' && typeof (raw.want as BackendWant).docker === 'boolean'
         ? { type: 'check-backends', want: { sbx: (raw.want as BackendWant).sbx, docker: (raw.want as BackendWant).docker, ssh: (raw.want as BackendWant).ssh === true } }
         : null;
+    case 'confirm-remote':
+      return str('name') ? { type: 'confirm-remote', name: raw.name as string } : null;
     case 'set-approach-enabled':
       return str('id') && typeof raw.enabled === 'boolean'
         ? { type: 'set-approach-enabled', id: raw.id as string, enabled: raw.enabled }
@@ -378,6 +393,8 @@ export function routeSettingsAction(raw: unknown, actions: SettingsActions): voi
       return actions.clearToken();
     case 'check-backends':
       return actions.checkBackends(msg.want);
+    case 'confirm-remote':
+      return actions.confirmRemote(msg.name);
     case 'set-approach-enabled':
       return actions.setApproachEnabled(msg.id, msg.enabled);
     case 'set-agent-enabled':

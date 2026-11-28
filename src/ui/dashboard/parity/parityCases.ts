@@ -378,6 +378,12 @@ const SANDBOX_VIEW = {
   backend: 'docker', core: 'claude', workspace: 'clone', network: 'allowlist proxy', actions: true, carry: true,
   shell: { available: true, why: null },
 };
+/** D825: an ssh remote renders the same actions behind `ssh · <remote>` (direct → prompted, docker → sandboxed). */
+const SSH_VIEW = {
+  backend: 'ssh', core: 'claude', workspace: 'clone', network: 'none enforced', actions: true, carry: true,
+  ssh: { remote: 'devbox', mode: 'direct' },
+  shell: { available: true, why: null },
+};
 
 /** Idempotent: the Review button opens the baseline overlay. */
 const openBaselines = (h: RenderHandle): void => {
@@ -450,8 +456,13 @@ export const COVERED: readonly ParityCase[] = [
     sel: act('open-dependency'), posts: [{ type: 'open-dependency', ticketId: 42 }], rid: true,
   },
   { act: 'sandbox-carry', state: () => st('impl', { sandbox: SANDBOX_VIEW }), sel: act('sandbox-carry'), posts: [{ type: 'sandbox-carry' }], rid: true },
+  { act: 'sandbox-carry', variant: 'ssh remote', state: () => st('impl', { sandbox: SSH_VIEW }), sel: act('sandbox-carry'), posts: [{ type: 'sandbox-carry' }], rid: true },
   {
     act: 'open-settings', state: () => st('impl', { sandbox: SANDBOX_VIEW }), prep: sandboxDetails, sel: act('open-settings'),
+    posts: [{ type: 'open-settings' }], rid: false, pendingSel: false,
+  },
+  {
+    act: 'open-settings', variant: 'ssh remote', state: () => st('impl', { sandbox: SSH_VIEW }), prep: sandboxDetails, sel: act('open-settings'),
     posts: [{ type: 'open-settings' }], rid: false, pendingSel: false,
   },
   { act: 'preview-ticket-data', state: () => st('impl'), sel: act('preview-ticket-data'), posts: [], pendingSel: false },

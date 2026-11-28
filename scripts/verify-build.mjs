@@ -119,7 +119,12 @@ const REQUIRED_ARTIFACTS = [
 // column and core labels adds ~4 KB of genuine app code. The map itself (channelMap.ts, adapters,
 // planning verbs) runs in the host and reaches the webview as data, so no host code is bundled;
 // bundle is 454801 bytes (~1.9 KB headroom).
-const APP_BUNDLE_BUDGET_BYTES = 446 * 1024;
+// Raised 446 → 456 KB for T1415 (the ssh backend UI on Settings › Agents): the Remotes table with its
+// row editor and draft helpers (RemotesPanel, remoteDraft), the ssh preflight line (SshStatusLine) and
+// the per-core ssh choice in BackendPanel add ~8 KB of genuine app code. The shared imports
+// (sandboxCores, remoteFields, backendChoices) are pure and take no host code; bundle is 465003 bytes
+// (~1.9 KB headroom).
+const APP_BUNDLE_BUDGET_BYTES = 456 * 1024;
 const APP_BUNDLE = 'dist/ui/settings/app.webview.js';
 
 function fail(message) {

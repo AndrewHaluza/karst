@@ -158,6 +158,60 @@ describe('RuntimeStrip — layout', () => {
   });
 });
 
+describe('RuntimeStrip — ssh remote (D825)', () => {
+  const ssh = (mode: 'direct' | 'docker') => view({
+    backend: 'ssh',
+    workspace: 'clone',
+    network: mode === 'docker' ? 'allowlist proxy on an internal network' : 'none enforced',
+    ssh: { remote: 'devbox', mode },
+  });
+
+  it('shows ssh · <remote> and the mode in the sandbox dropdown', () => {
+    strip(ssh('direct'));
+    expect(sandboxBtn().textContent).toContain('ssh · devbox');
+    // The strip row reads mode and workspace, like a host row; the network fact is in the details (fits at 480 px).
+    expect(sandboxBtn().querySelector('.rs-sub--sandbox')!.textContent).toBe('prompted · isolated git clone');
+    expect(document.querySelector('.rs-pop--sandbox')!.textContent).toContain('None enforced');
+    expect(sandboxBtn().querySelector('.rs-sub--warn')).toBeTruthy();
+    expect(sandboxBtn().querySelector('[data-icon="device-desktop"]')).toBeTruthy();
+  });
+
+  it('reads sandboxed for a docker remote', () => {
+    strip(ssh('docker'));
+    expect(sandboxBtn().querySelector('.rs-sub--sandbox')!.textContent).toBe('sandboxed · isolated git clone');
+    expect(document.querySelector('.rs-pop--sandbox')!.textContent).toContain('Allowlist proxy');
+    expect(sandboxBtn().querySelector('.rs-sub--ok')).toBeTruthy();
+    expect(sandboxBtn().querySelector('[data-icon="box"]')).toBeTruthy();
+  });
+
+  it('shows the remote and the mode in the details popover', () => {
+    strip(ssh('direct'));
+    fireEvent.click(sandboxBtn());
+    const text = $('.rs-pop--sandbox').textContent ?? '';
+    expect(text).toContain('ssh · devbox');
+    expect(text).toContain('prompted');
+    expect(text).toContain('None enforced');
+    expect(text).toContain('None — tool use is prompted');
+    fireEvent.click(sandboxBtn());
+    strip(ssh('docker'));
+    fireEvent.click(sandboxBtn());
+    expect($('.rs-pop--sandbox').textContent).toContain('sandboxed');
+    expect($('.rs-pop--sandbox').textContent).toContain('Docker on the remote');
+  });
+
+  it('keeps every sandbox action enabled for an ssh remote', () => {
+    const h = strip(ssh('direct'));
+    expect(q('[data-act="sandbox-sync"]')).toBeTruthy();
+    expect(q('[data-act="sandbox-diff"]')).toBeTruthy();
+    fireEvent.click($('[aria-label="More sandbox actions"]'));
+    const items = Array.from(document.querySelectorAll<HTMLElement>('.rs-pop--menu [role="menuitem"]'));
+    expect(items.map((i) => i.dataset.act)).toEqual(['sandbox-stash-update', 'sandbox-shell', 'sandbox-stop', 'sandbox-remove']);
+    expect(items.every((i) => i.getAttribute('aria-disabled') !== 'true')).toBe(true);
+    fireEvent.click($('[data-act="sandbox-stop"]'));
+    expect(h.send.sandboxStop).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('RuntimeStrip — popovers', () => {
   it('opens the sandbox details with the rows and the settings button', () => {
     const h = strip(view());

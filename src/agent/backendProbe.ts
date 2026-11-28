@@ -1,35 +1,97 @@
 import type { RemoteDef } from '../manifest/types.js';
 import { parseDockerSize } from '../doctor/sandboxChecks.js';
-import type { BackendWant } from './backendChoices.js';
-import type { BackendStatus } from './effectiveBackend.js';
+import type { AgentBackends, BackendWant } from './backendChoices.js';
+import type { BackendStatus, SshBackendStatus } from './effectiveBackend.js';
 import { sbxPreflight } from './sbx/sbxPreflight.js';
 import { NODE_SBX_PROCESS, type SbxProcess } from './sbx/sbxProcess.js';
 import { OPENCODE_IMAGE_REPOSITORY } from './docker/dockerImage.js';
 import { dockerPreflight } from './docker/dockerPreflight.js';
 import { DOCKER_ASSETS_DIR } from './docker/resolveDocker.js';
 import { NODE_DOCKER_PROCESS } from './docker/dockerProcess.js';
+import { SSH_CORES, type SshCore } from './sandboxCores.js';
+import { ensureSshControlDir } from './ssh/sshControlDir.js';
+import { sshPreflight } from './ssh/sshPreflight.js';
 import { isRemoteTrusted, readRemoteTrust } from './ssh/remoteTrust.js';
 import { remoteDirIsSafe } from './ssh/sshDisposeGuard.js';
 import { SANDBOX_NAME_RE, sshProjectPrefix } from './ssh/sshNames.js';
-import { sshArgv, type SshProcess, type SshResult } from './ssh/sshProcess.js';
+import { NODE_SSH_PROCESS, sshArgv, type SshProcess, type SshResult } from './ssh/sshProcess.js';
 import { sshQuote } from './ssh/sshQuote.js';
 
 export interface BackendProbes {
   readonly sbx: BackendStatus;
   readonly docker: BackendStatus;
+  /** One entry per DECLARED remote (D827: a ticket may select any of them); always set by `probeBackends`. */
+  readonly ssh?: Readonly<Record<string, SshBackendStatus>>;
+}
+
+/** What the ssh half of the probe needs: the remotes, the trust record and the injected seam. */
+export interface SshProbeTargets {
+  /** The manifest's `remotes`: one status for every declared remote. */
+  readonly remotes: Readonly<Record<string, RemoteDef>>;
+  /** The dir of `ssh-trust.json` (D553 C1): an unconfirmed remote makes zero ssh calls. */
+  readonly trustDir: string;
+  /** The ControlMaster dir (D554); the caller checks it. */
+  readonly controlDir: string;
+  /** The `agentBackends` map: chooses the core a `mode: direct` preflight probes (the doctor rule). */
+  readonly backends?: AgentBackends;
+  /** The ssh seam; `NODE_SSH_PROCESS` in production. */
+  readonly ssh?: SshProcess;
+  /** The D554 preflight, injected so the unit test drives the facts. */
+  readonly preflight?: typeof sshPreflight;
+  /** The control-dir check; defaults to `ensureSshControlDir`. */
+  readonly ensureControlDir?: typeof ensureSshControlDir;
+}
+
+/** The core whose `<core> --version` the direct preflight probes: the one this remote serves, else claude. */
+function remoteCore(backends: AgentBackends | undefined, remote: string): SshCore {
+  for (const [core, backend] of Object.entries(backends ?? {})) {
+    if (backend === `ssh:${remote}` && (SSH_CORES as readonly string[]).includes(core)) return core as SshCore;
+  }
+  return 'claude';
+}
+
+function sshFailure(reason: string): SshBackendStatus {
+  return { ok: false, reason, facts: {} };
+}
+
+/**
+ * The ssh half of the probe (D825): EVERY declared remote gets an entry, trust
+ * first (D553) — an unconfirmed remote runs no ssh at all. Only a trusted
+ * remote reaches `sshPreflight`; its warnings stay in the result under `ok`.
+ */
+async function probeSshRemotes(targets: SshProbeTargets, debug: (msg: string) => void): Promise<Readonly<Record<string, SshBackendStatus>>> {
+  const entries = Object.entries(targets.remotes);
+  if (entries.length === 0) return {};
+  const ssh = targets.ssh ?? NODE_SSH_PROCESS;
+  const trust = readRemoteTrust(targets.trustDir, debug);
+  const run = async ([name, def]: readonly [string, RemoteDef]): Promise<readonly [string, SshBackendStatus]> => {
+    if (!isRemoteTrusted(trust, name, def)) return [name, sshFailure(`ssh remote ${name} not confirmed`)];
+    const control = await (targets.ensureControlDir ?? ensureSshControlDir)(targets.controlDir);
+    if (!control.ok) return [name, sshFailure(control.reason)];
+    const pre = await (targets.preflight ?? sshPreflight)(name, def, ssh, { controlDir: targets.controlDir, core: remoteCore(targets.backends, name) });
+    return [name, pre.ok ? { ok: true, facts: pre.facts, warnings: pre.warnings } : sshFailure(pre.reason)];
+  };
+  const pairs = await Promise.all(entries.map(run));
+  return Object.fromEntries(pairs);
 }
 
 /**
  * Readiness of the wanted sandbox backends (the rest are skipped and read `not selected`), via the same preflights `resolveBackend`
  * runs (arch:AC-31), so the status the UI shows is the decision a session start
- * would make. Never throws.
+ * would make. The ssh half covers EVERY declared remote (D827), because a
+ * ticket may select any of them. Never throws.
  */
-export async function probeBackends(want: BackendWant = { sbx: true, docker: true, ssh: false }, debug: (msg: string) => void = () => {}): Promise<BackendProbes> {
-  const [sbx, docker] = await Promise.all([
+export async function probeBackends(
+  want: BackendWant = { sbx: true, docker: true, ssh: false },
+  debug: (msg: string) => void = () => {},
+  ssh?: SshProbeTargets,
+): Promise<BackendProbes> {
+  const [sbx, docker, sshStatuses] = await Promise.all([
     want.sbx ? sbxPreflight(NODE_SBX_PROCESS) : NOT_SELECTED,
     want.docker ? dockerPreflight(NODE_DOCKER_PROCESS, DOCKER_ASSETS_DIR, debug) : NOT_SELECTED,
+    ssh === undefined ? Promise.resolve<Readonly<Record<string, SshBackendStatus>>>({}) : probeSshRemotes(ssh, debug),
   ]);
-  return { sbx: toStatus(sbx), docker: toStatus(docker) };
+  return { sbx: toStatus(sbx), docker: toStatus(docker), ssh: sshStatuses };
 }
 
 const NOT_SELECTED = { ok: false, reason: 'not selected' } as const;

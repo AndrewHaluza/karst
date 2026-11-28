@@ -63,6 +63,8 @@ export function createSender(api: WebviewApi) {
     setToken: (requestId?: string) => send({ type: 'set-token' }, requestId),
     clearToken: (requestId?: string) => send({ type: 'clear-token' }, requestId),
     checkBackends: (want: BackendWant, requestId?: string) => send({ type: 'check-backends', want }, requestId),
+    confirmRemote: (name: Msg<'confirm-remote'>['name'], requestId?: string) =>
+      send({ type: 'confirm-remote', name }, requestId),
     setApproachEnabled: (
       id: Msg<'set-approach-enabled'>['id'],
       enabled: Msg<'set-approach-enabled'>['enabled'],

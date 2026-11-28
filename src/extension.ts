@@ -154,7 +154,7 @@ import {
   type RecoveryCandidate,
 } from './ui/sessionRecovery.js';
 import { resolveAdapter } from './agent/registry.js';
-import { probeBackends, dockerKillContext } from './agent/backendProbe.js';
+import { dockerKillContext } from './agent/backendProbe.js';
 import { resolveInstallToken } from './extension/ops/approachGithubToken.js';
 import { installProbeRecorder, registerProbeCommand } from './uatHost/probe/vscodeProbe.js';
 import { resolveLaunchIdentity, resolveTicketProvider } from './agent/launchIdentity.js';
@@ -361,6 +361,7 @@ import { isRemoteTrusted, readRemoteTrust } from './agent/ssh/remoteTrust.js';
 import { readExistingInstallId, readOrCreateInstallId } from './agent/ssh/sshNames.js';
 import type { SshRunnerDeps } from './extension/ops/sshRunnerFor.js';
 import { NODE_SSH_PROCESS } from './agent/ssh/sshProcess.js';
+import { settingsSshBindings } from './extension/ops/settingsSshOps.js';
 import { createTunnelDeps, windowTunnelRegistry } from './agent/ssh/sshTunnels.js';
 import { hasRunningSandboxService, sshTunnelReattachTickets } from './extension/ops/sshTunnelReattach.js';
 import { confirmRemoteTrust, sshRemoteFor } from './extension/ops/sshTrustOps.js';
@@ -2511,7 +2512,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return true;
       },
       clearToken: (): Promise<void> => clearToken(context),
-      probeBackends: (want) => probeBackends(want, (m) => logger.debug(m)),
+      ...settingsSshBindings({ storageDir, remotes: () => currentManifest()?.remotes, debug: (m) => logger.debug(m), warn: (m) => logger.warn(m),
+        confirm: async (message, detail) => (await ask.warn(message, { modal: true, detail }, 'Allow')) === 'Allow' }),
       hasToken: (): Promise<boolean> => hasToken(context),
       // Native folder picker for a repository's repoPath (§ settings). No
       // validation here — whatever the user picks is just text in the field,
@@ -3352,7 +3354,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       defaultModel: currentManifest()?.defaultModel ?? null,
       defaultEffort: currentManifest()?.defaultEffort ?? null,
       liveRunUsage: liveHeadless.read,
-      modelCatalog, agentBackends: currentManifest()?.agentBackends, agentSandbox: currentManifest()?.agentSandbox, sandboxRewritten: (id) => sandboxLife.isRewritten(id), sandboxShell: (id) => sandboxLife.shellAvailability(id), undelivered: (id) => undelivered.get(id),
+      modelCatalog, agentBackends: currentManifest()?.agentBackends, agentSandbox: currentManifest()?.agentSandbox, remotes: currentManifest()?.remotes, sandboxRewritten: (id) => sandboxLife.isRewritten(id), sandboxShell: (id) => sandboxLife.shellAvailability(id), undelivered: (id) => undelivered.get(id),
     }),
     (worktrees, signal) => loadWorktreeStats(worktrees, defaultGitRunner, logError, signal),
     // The rail's retry meter must draw the budget the driver will actually

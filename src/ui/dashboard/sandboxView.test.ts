@@ -145,15 +145,59 @@ describe('buildSandbox shell probe', () => {
   });
 });
 
-describe('buildSandboxView ssh project (T1387)', () => {
-  it.each(['ssh:devbox', 'ssh'] as const)('a %s project with no placement shows the host strip, never a docker sandbox', (project) => {
-    expect(buildSandboxView({ project, ticketOverride: null, core: 'claude' })).toMatchObject({
-      backend: 'host', workspace: 'worktree', actions: false, note: 'ssh backend has no runner yet',
+const DIRECT = { host: 'devbox.local', user: 'dev', mode: 'direct', remoteDir: '/home/dev/karst' } as const;
+const DOCKER = { host: '10.0.0.12', user: 'ubuntu', mode: 'docker', remoteDir: '/srv/karst' } as const;
+
+describe('buildSandboxView ssh project (D825)', () => {
+  it('a direct remote runs prompted on its clone, with no network profile and every sandbox action', () => {
+    expect(buildSandboxView({ project: 'ssh:devbox', ticketOverride: null, core: 'claude', remotes: { devbox: DIRECT } })).toEqual({
+      backend: 'ssh', core: 'claude', workspace: 'clone', network: 'none enforced', actions: true, carry: false,
+      ssh: { remote: 'devbox', mode: 'direct' }, shell: { available: false, why: 'No sandbox yet' },
     });
   });
 
-  it('a ssh:<name> project from agentBackends reaches the card as the host strip', () => {
-    const view = buildSandbox({ agentBackends: { claude: 'ssh:devbox' } } as never, { id: 1 }, 'claude');
-    expect(view).toMatchObject({ backend: 'host', note: 'ssh backend has no runner yet' });
+  it('a docker remote runs sandboxed with the docker proxy profile', () => {
+    expect(buildSandboxView({ project: 'ssh:build', ticketOverride: null, core: 'opencode2', remotes: { build: DOCKER } })).toMatchObject({
+      backend: 'ssh', workspace: 'clone', network: 'allowlist proxy on an internal network', actions: true,
+      ssh: { remote: 'build', mode: 'docker' },
+    });
+  });
+
+  it('falls back to host with the reason when the remote is missing or the mode refuses the core', () => {
+    expect(buildSandboxView({ project: 'ssh:devbox', ticketOverride: null, core: 'claude' })).toMatchObject({
+      backend: 'host', actions: false, note: "ssh: remote 'devbox' is not in remotes",
+    });
+    expect(buildSandboxView({ project: 'ssh:devbox', ticketOverride: null, core: 'agy', remotes: { devbox: DIRECT } })).toMatchObject({
+      backend: 'host', actions: false, note: 'agy: ssh backend unsupported',
+    });
+    expect(buildSandboxView({ project: 'ssh:build', ticketOverride: null, core: 'claude', remotes: { build: DOCKER } })).toMatchObject({
+      backend: 'host', actions: false, note: 'claude: ssh docker mode supports only opencode, opencode2',
+    });
+    expect(buildSandboxView({ project: 'ssh', ticketOverride: null, core: 'claude', remotes: { devbox: DIRECT } })).toMatchObject({
+      backend: 'host', actions: false, note: 'ssh: no remote name',
+    });
+  });
+
+  it('a recorded ssh placement keeps its ssh kind, even when the remote is gone', () => {
+    expect(buildSandboxView({
+      project: 'host',
+      ticketOverride: null,
+      core: 'claude',
+      remotes: { devbox: DOCKER },
+      placement: { backend: 'ssh', core: 'claude', sandboxName: 'devbox/karst-abcd1234-1-claude', reason: null },
+    })).toMatchObject({ backend: 'ssh', workspace: 'clone', network: 'allowlist proxy on an internal network', actions: true, ssh: { remote: 'devbox', mode: 'docker' } });
+
+    expect(buildSandboxView({
+      project: 'host',
+      ticketOverride: null,
+      core: 'claude',
+      placement: { backend: 'ssh', core: 'claude', sandboxName: 'gone/karst-abcd1234-1-claude', reason: null },
+    })).toMatchObject({ backend: 'ssh', network: 'unknown', actions: true, note: "ssh: remote 'gone' is not in remotes" });
+  });
+
+  it('a ssh:<name> project from agentBackends reaches the card as the remote', () => {
+    const view = buildSandbox({ agentBackends: { claude: 'ssh:devbox' }, remotes: { devbox: DIRECT } } as never, { id: 1 }, 'claude');
+    expect(view).toMatchObject({ backend: 'ssh', ssh: { remote: 'devbox', mode: 'direct' } });
+    expect(view).not.toHaveProperty('note');
   });
 });
