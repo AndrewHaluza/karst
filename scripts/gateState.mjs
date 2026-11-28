@@ -33,28 +33,31 @@ const VISUAL_CODE_FILE = /^tests\/visual\/(?!__baselines__\/).+\.(?:[cm]?[jt]sx?
 export const stateKey = (args) => createHash('sha256').update(args.join('\0')).digest('hex').slice(0, 24);
 
 /**
- * Where one changed path sends the pass: `{ kind: 'full', reason }`, `{ kind: 'code' }` (select tests by it)
+ * Where one changed path sends the pass: `{ kind: 'full', reason, trigger }`, `{ kind: 'code' }` (select tests by it)
  * `{ kind: 'readers', files }` (a baseline PNG: select the tests that read baselines) or `{ kind: 'docs' }` (selects no test).
+ * `trigger` names what made the path full, so a base-delta plan can tell a dependency from a non-code path.
  */
 export function classifyPath(path) {
   const base = path.split('/').pop();
-  if (DEP_FILES.has(base)) return { kind: 'full', reason: `${path} changed (dependency file)` };
-  if (CONFIG_FILE.test(base)) return { kind: 'full', reason: `${path} changed (test or type config)` };
-  if (path.startsWith('scripts/vitest-')) return { kind: 'full', reason: `${path} changed (test setup)` };
+  if (DEP_FILES.has(base)) return { kind: 'full', reason: `${path} changed (dependency file)`, trigger: 'dependency' };
+  if (CONFIG_FILE.test(base)) return { kind: 'full', reason: `${path} changed (test or type config)`, trigger: 'config' };
+  if (path.startsWith('scripts/vitest-')) return { kind: 'full', reason: `${path} changed (test setup)`, trigger: 'setup' };
   if (path.startsWith('docs/')) return { kind: 'docs' };
   if (BASELINE_PNG.test(path)) return { kind: 'readers', files: BASELINE_READERS };
   if (VISUAL_CODE_FILE.test(path)) return { kind: 'code' };
-  if (!path.startsWith('src/')) return { kind: 'full', reason: `${path} changed (outside src and docs)` };
-  if (!CODE_FILE.test(path)) return { kind: 'full', reason: `${path} changed (non-code file under src)` };
+  if (!path.startsWith('src/')) return { kind: 'full', reason: `${path} changed (outside src and docs)`, trigger: 'outside-src' };
+  if (!CODE_FILE.test(path)) return { kind: 'full', reason: `${path} changed (non-code file under src)`, trigger: 'non-code' };
   return { kind: 'code' };
 }
 
 /**
  * The scope of a pass. `state` is the stored state (null when absent), `readable` false when the file or its
  * snapshot is gone, `delta` the `{status, path}` list between the snapshot and now (null when git failed).
- * A scoped plan carries `paths` (code files to relate) and `failed` (stored failing files).
+ * `ticketPaths` is the ticket's own diff on a base-moved merged tree (undefined anywhere else): a delta path it
+ * does not name came from the base, which already passed its own gates and CI (@arch:GATE-BASE-MOVED). A scoped
+ * plan carries `paths` (code files to relate) and `failed` (stored failing files).
  */
-export function planScope({ state: stored, readable = true, base, delta, force = false, firstPass = false }) {
+export function planScope({ state: stored, readable = true, base, delta, force = false, firstPass = false, ticketPaths }) {
   const full = (reason) => ({ kind: 'full', reason });
   if (force) return full('KARST_GATE_FULL=1');
   if (!readable) return full('earlier run state is unreadable');
@@ -67,12 +70,21 @@ export function planScope({ state: stored, readable = true, base, delta, force =
   if (!state.clean) return full('earlier run was killed, hung or had failures that could not be parsed');
   if (base === null || base === undefined || state.base !== base) return full('the merge base moved');
   if (delta === null) return full('could not compare with the earlier run');
-  const deleted = delta.find((d) => d.status.startsWith('D') && !BASELINE_PNG.test(d.path));
+  const ticket = Array.isArray(ticketPaths) ? new Set(ticketPaths) : null;
+  const deleted = delta.find((d) => d.status.startsWith('D') && !BASELINE_PNG.test(d.path) && (ticket === null || ticket.has(d.path)));
   if (deleted) return full(`${deleted.path} was deleted or renamed`);
   const paths = [];
-  for (const { path } of delta) {
+  for (const { status, path } of delta) {
+    const fromBase = ticket !== null && !ticket.has(path);
+    if (fromBase && (status.startsWith('D') || status.startsWith('R'))) continue;
     const where = classifyPath(path);
-    if (where.kind === 'full') return full(where.reason);
+    if (where.kind === 'full') {
+      if (fromBase && (where.trigger === 'outside-src' || where.trigger === 'non-code')) {
+        paths.push(path);
+        continue;
+      }
+      return full(where.reason);
+    }
     if (where.kind === 'code') paths.push(path);
     if (where.kind === 'readers') paths.push(...where.files);
   }

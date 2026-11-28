@@ -183,18 +183,18 @@ const insideGraphDagNarrow = (): Variant[] => {
 };
 
 /**
+ * T1420: a viewport height above the ~1085-1105 px content of the graph card pages. At the default 720 px the fixed
+ * card sits above its trigger, and the full-page capture resizes the viewport, which places the card again below it
+ * mid-capture (the shot height flipped 1085/1092 and the card moved). The T1099/T1400 fix.
+ */
+const GRAPH_CARD_VIEWPORT_H = 1250;
+
+/**
  * T1418 (@ui:VISUAL-VARIANTS, @ui:UI-R22): a node's details card open over the minimal node row and over a Graph view
  * chip. The card opens on a 300 ms pointer hover or at once on keyboard focus; the shot hovers the trigger and also
  * focuses it, so the fixed card is open when the capture runs and no shot races the delay (the T1400
  * `header-planning-card` precedent). Screenshot-only: the same pages' layout runs open no card (`skipLayout`).
  */
-/**
- * The graph-card page is ~1085 px tall at 1280 px and its fixed card can reach past the content end, so a full-page
- * capture in a 720 px viewport flipped between 1085 and 1092 px on CI (the T1099/T1400 flake). A viewport above the
- * content pins the capture.
- */
-const GRAPH_CARD_VIEWPORT_H = 1150;
-
 const insideGraphCardVariants = (): Variant[] => {
   const running = INSIDE_CASES.find((x) => x.stage === 'impl' && x.id === 'graph-running');
   const dag = INSIDE_CASES.find((x) => x.stage === 'impl' && x.id === 'graph-dag');
@@ -203,9 +203,9 @@ const insideGraphCardVariants = (): Variant[] => {
     variant('dashboard', 'inside-impl-graph-card', () => stateMessage(running.state()), {
       themes: ALL_THEMES,
       skipLayout: true,
-      viewportHeight: GRAPH_CARD_VIEWPORT_H,
       hover: '.graph-node[data-node-card]',
       focus: '.graph-node[data-node-card]',
+      viewportHeight: GRAPH_CARD_VIEWPORT_H,
     }),
     variant('dashboard', 'inside-impl-graph-dag-card', () => stateMessage(dag.state()), {
       width: 1600,
@@ -213,6 +213,7 @@ const insideGraphCardVariants = (): Variant[] => {
       clicks: INSIDE_CASE_CLICKS['impl-graph-dag']!,
       hover: '.graph-dag-chip[data-node-card]',
       focus: '.graph-dag-chip[data-node-card]',
+      viewportHeight: GRAPH_CARD_VIEWPORT_H,
     }),
   ];
 };

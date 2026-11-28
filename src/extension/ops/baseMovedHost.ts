@@ -48,7 +48,10 @@ const exists = (path: string): Promise<boolean> => access(path).then(() => true,
  * Carry the clean gate states of the ticket worktree into the merged worktree, with `base` set to the base tip the
  * merge holds, so a gate there plans its scope against the last green TREE (@arch:GATE-REPEAT). The delta is then every
  * path that differs from the tree a green run saw (the base delta and the branch delta), and unit and integration
- * relate to it instead of running in full. A state that is not clean or not readable is not carried: that gate runs full.
+ * relate to it instead of running in full. Only the ticket diff (`KARST_MERGED_BASE_SHA`..merged tree) can make
+ * them full: a base-delta deletion is skipped, a base-delta non-code or outside-src path joins the related-test
+ * choice, and a base-delta dependency, config or test-setup file still runs them in full
+ * (@arch:GATE-BASE-MOVED). A state that is not clean or not readable is not carried: that gate runs full.
  */
 export async function seedMergedState(fromGitDir: string, toGitDir: string, baseSha: string): Promise<number> {
   const from = join(fromGitDir, STATE_DIR);
