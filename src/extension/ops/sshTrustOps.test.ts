@@ -22,6 +22,13 @@ describe('sshRemoteFor', () => {
     expect(sshRemoteFor({ claude: 'ssh:devbox' }, undefined, 'claude')).toBeUndefined();
   });
 
+  it('an override the core cannot use resolves to none, an override that it can use to its remote (T1417)', () => {
+    expect(sshRemoteFor({ claude: 'host' }, remotes, 'agy', 'ssh:devbox')).toBeUndefined();
+    expect(sshRemoteFor({ claude: 'host' }, { devbox: { ...def, mode: 'docker' } }, 'claude', 'ssh:devbox')).toBeUndefined();
+    expect(sshRemoteFor({ claude: 'host' }, remotes, 'claude', 'ssh:devbox')).toEqual({ name: 'devbox', def });
+    expect(sshRemoteFor({ claude: 'ssh:devbox' }, remotes, 'claude', null)).toEqual({ name: 'devbox', def });
+  });
+
   it('a launch not on ssh resolves to none, even when a remote is named "undefined"', () => {
     expect(sshRemoteFor({ claude: 'host' }, { undefined: def }, 'claude')).toBeUndefined();
     expect(sshRemoteFor({ claude: 'sbx' }, { undefined: def }, 'claude')).toBeUndefined();

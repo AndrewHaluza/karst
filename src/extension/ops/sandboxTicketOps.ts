@@ -131,6 +131,7 @@ export function ticketSandboxRunner(deps: TicketSandboxDeps, ticketId: number, c
   if (core === null) return undefined;
   // A ticket override picks the backend of THIS ticket when the launch has recorded no placement
   // yet (T1417); a recorded placement always wins (@arch:AC-32, D826).
+  // Stryker disable next-line StringLiteral: equivalent, `backendForCore` always returns a backend so the fallback is unreachable
   const backend = placement ? placement.backend : (ticketBackendSetting(backendForCore(deps.backends(), core), deps.ticketOverride?.(ticketId)) ?? 'host');
   // A ticket-only ssh backend has no placement yet: keep the launch's derived name and route the
   // host step to that remote; a remote/install id that is not available refuses, never a host step.
@@ -223,6 +224,7 @@ function sshTicketSandbox(deps: TicketSandboxDeps, ticketId: number, placement: 
 function sshOverridePlacement(deps: TicketSandboxDeps, ticketId: number, core: string, backend: TicketBackend): TicketPlacement | null {
   const remote = parseSshBackend(backend);
   const installId = deps.sshRunner?.installId();
+  // Stryker disable next-line ConditionalExpression: equivalent, the name derivation below throws for each of these and the catch returns null
   if (remote === undefined || installId === undefined || !sshAllowed(core)) return null;
   try {
     const name = sshSandboxName(deps.projectRoot(ticketId), installId, ticketId, core as SshCore);
@@ -246,10 +248,13 @@ function sshOverrideTicketSandbox(deps: TicketSandboxDeps, ticketId: number, cor
 
 /** The `<remote>/<name>` a ticket-only ssh backend names, for the listing's own-remote match. */
 function sshOverrideTarget(deps: TicketSandboxDeps, ticketId: number, core: string | null): { readonly remote: string; readonly sandboxName: string } | undefined {
+  // Stryker disable next-line ConditionalExpression,StringLiteral: equivalent, a null core selects no remote below and `backendForCore` always answers
   if (core === null) return undefined;
   const backend = ticketBackendSetting(backendForCore(deps.backends(), core), deps.ticketOverride?.(ticketId)) ?? 'host';
+  // Stryker disable next-line ConditionalExpression: equivalent, a non-ssh backend has no remote so the placement is null
   if (!isSshBackend(backend)) return undefined;
   const placement = sshOverridePlacement(deps, ticketId, core, backend);
+  // Stryker disable next-line ConditionalExpression: equivalent, `sshPlacementTarget(null)` is undefined
   return placement === null ? undefined : sshPlacementTarget(placement);
 }
 
@@ -289,6 +294,7 @@ export function ticketKillContextOf(deps: TicketSandboxDeps, ticketId: number): 
   // Stryker disable next-line StringLiteral: equivalent, `backendForCore` only needs a core NAME and '' selects the host
   const core = deps.coreOf(ticketId) ?? '';
   // With no placement a ticket-only override decides (T1417): an ssh remote reads its own daemon.
+  // Stryker disable next-line StringLiteral: equivalent, `backendForCore` always returns a backend so the fallback is unreachable
   const backend = placement?.backend ?? ticketBackendSetting(backendForCore(deps.backends(), core), deps.ticketOverride?.(ticketId)) ?? 'host';
   if (isSshBackend(backend)) return sshDockerKillContextFor(deps.sshRunner, sshOverridePlacement(deps, ticketId, core, backend));
   return backend === 'docker' ? () => dockerKillContext(deps.dockerProc) : undefined;
@@ -406,6 +412,7 @@ export function scheduleSandboxReattach(
   // The project selection plus this ticket's own override: a ticket-only sandbox reattaches too (T1417).
   // A ticket the store does not hold (a test seam) scopes nothing: every open override counts.
   const projectId = ((): number | undefined => {
+    // Stryker disable next-line BlockStatement: equivalent, the catch and a missing project both read every project
     try { return getTicket(store, ticketId).projectId ?? undefined; } catch { return undefined; }
   })();
   if (!deps || !manifest || effectiveSelectedBackends(manifest, store, projectId).length === 0) return false;
@@ -440,8 +447,9 @@ export function ticketSshRemote(placement: TicketPlacement | null, backends: Age
   if (recorded !== undefined) return recorded;
   // An ssh placement without a workspace name yet (or a ticket-only ssh override, T1417): the
   // ticket's own backend names the remote, else its core. No backend selects nothing ('' is host).
-  const key = placement?.core ?? core ?? '';
   // Stryker disable next-line StringLiteral: equivalent, any name that no core has selects host
+  const key = placement?.core ?? core ?? '';
+  // Stryker disable next-line StringLiteral: equivalent, `backendForCore` always answers
   return parseSshBackend(ticketBackendSetting(backendForCore(backends, key), override) ?? 'host');
 }
 
@@ -480,6 +488,7 @@ export function createTicketSandboxBindings(input: TicketSandboxBindingsInput) {
     placementOf,
     // A ticket-only override is the per-ticket fallback when no placement is recorded (T1417).
     ticketOverride: input.ticketOverride ?? ((ticketId) => {
+      // Stryker disable next-line BlockStatement: equivalent, `null` and `undefined` both mean no override
       try { return getTicket(input.store, ticketId).agentBackend ?? null; } catch { return null; }
     }),
     // The project selection plus every open ticket's override: a ticket-only sandbox turns the
@@ -495,8 +504,8 @@ export function createTicketSandboxBindings(input: TicketSandboxBindingsInput) {
       });
       // A configured runner that could not list may be the one holding this ticket's sandbox: not "none" (arch:AC-39).
       // An ssh listing is per remote: only the ticket's OWN remote counts (T801), never a remote another core selects.
-      const wanted = (deps.selectedBackends?.() ?? selectedSandboxBackends(input.backends())).filter((kind) => kind !== 'ssh');
-      const ownRemote = ticketSshRemote(placementOf(ticketId), input.backends(), deps.coreOf(ticketId), deps.ticketOverride?.(ticketId));
+      const wanted = (deps.selectedBackends!()).filter((kind) => kind !== 'ssh');
+      const ownRemote = ticketSshRemote(placementOf(ticketId), input.backends(), deps.coreOf(ticketId), deps.ticketOverride!(ticketId));
       // Stryker disable next-line ConditionalExpression: equivalent, no listing error starts with "ssh undefined:"
       const ownRemoteFailed = (e: string): boolean => ownRemote !== undefined && e.startsWith(`ssh ${ownRemote}:`);
       const failed = inv.errors.filter((e) => wanted.some((kind) => e.startsWith(`${kind} `)) || ownRemoteFailed(e));

@@ -25,6 +25,7 @@ export function effectiveSelectedBackends(manifest: Manifest | undefined, store:
   const chosen = new Set<SandboxSelectionKind>(selectedSandboxBackends(manifest?.agentBackends));
   for (const override of openTicketBackends(store, projectId)) {
     const kind = kindOf(override);
+    // Stryker disable next-line ConditionalExpression: equivalent, a null kind is dropped by the ORDER filter
     if (kind !== null) chosen.add(kind);
   }
   return ORDER.filter((kind) => chosen.has(kind));
@@ -47,6 +48,7 @@ function openTicketBackends(store: Store, projectId: number | undefined): readon
 
 /** The sandbox kind a stored value selects; `host` selects none. */
 function kindOf(value: TicketBackend): SandboxSelectionKind | null {
+  // Stryker disable next-line ConditionalExpression,StringLiteral: equivalent, the ORDER filter drops a `host` kind
   if (value === 'host') return null;
   return isSshBackend(value) ? 'ssh' : value;
 }

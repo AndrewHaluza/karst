@@ -197,6 +197,14 @@ describe('backendSessionOptions per-ticket opt-out and visible fallback (arch:AC
     expect(resolve).not.toHaveBeenCalled();
   });
 
+  it('an unusable override logs its backend line and needs no warn callback (T1417)', async () => {
+    const info = vi.fn();
+    const opts = backendSessionOptions({ ...base, info, backends: undefined, ticketOverride: 'ssh:gone', remotes: {}, resolve: vi.fn() });
+    opts.onBackend!('host (x)');
+    expect(info).toHaveBeenCalledWith('[session] ticket K-7 backend: host (x)');
+    await expect(opts.resolveRunner!()).resolves.toMatchObject({ runner: HOST_SESSION_RUNNER });
+  });
+
   it('a multi-repo ticket stays host with any override (T1417)', async () => {
     const resolve = vi.fn();
     const out = await backendSessionOptions({ ...base, backends: undefined, ticketOverride: 'sbx', resolve, worktreeCount: 2 }).resolveRunner!();

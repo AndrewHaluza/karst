@@ -1489,3 +1489,49 @@ describe('a ticket-only backend override (T1417)', () => {
     await expect(b.deps.inventory!(1)).rejects.toThrow(/ssh devbox: listing failed/);
   });
 });
+
+describe('a ticket-only ssh override: refusals, listing match and scoping (T1417)', () => {
+  const sshOver = (over: Partial<TicketSandboxDeps> = {}): TicketSandboxDeps =>
+    deps({ backends: () => ({}), coreOf: () => 'claude', ticketOverride: () => 'ssh:devbox', ...over });
+  const refusal = async (d: TicketSandboxDeps, id = 7, core?: string | null): Promise<unknown> =>
+    ticketSandboxRunner(d, id, core)!.runner.runGate!('true', [], '/wt');
+
+  it('each reason a ticket-only ssh runner cannot be built refuses with its own message', async () => {
+    const ssh = fakeSshRunnerDeps(fakeSshProcess());
+    expect(await refusal(sshOver())).toMatchObject({ kind: 'spawnFailed', message: SSH_DEPS_MISSING });
+    expect(await refusal(sshOver({ sshRunner: ssh, coreOf: () => 'agy' }))).toMatchObject({ kind: 'spawnFailed', message: 'agy: ssh backend unsupported' });
+    expect(await refusal(sshOver({ sshRunner: ssh }), 7, '')).toMatchObject({ kind: 'spawnFailed', message: 'no core: ssh backend unsupported' });
+    expect(await refusal(sshOver({ sshRunner: { ...ssh, installId: () => undefined } }))).toMatchObject({ kind: 'spawnFailed', message: 'ssh: the karst install id is not available' });
+    // A ticket id that cannot name a workspace refuses too, never throws.
+    expect(await refusal(sshOver({ sshRunner: ssh }), 0)).toMatchObject({ kind: 'spawnFailed', message: 'ssh: the karst install id is not available' });
+  });
+
+  it('the listing proves a ticket-only ssh workspace through its own remote and name', async () => {
+    const name = fakeSshPlacement(7).sandboxName!.slice('devbox/'.length);
+    const listed = { runner: 'ssh' as const, name, ticketId: 7, core: 'claude', state: 'running' as const, remote: 'devbox' };
+    const d = sshOver({ sshRunner: fakeSshRunnerDeps(fakeSshProcess()), inventory: async () => [listed] });
+    expect((await resolveTicketSandbox(d, 7)).listed).toEqual(listed);
+    // No core to derive the workspace name from: the ssh item is never picked.
+    expect((await resolveTicketSandbox({ ...d, coreOf: () => null }, 7)).listed).toBeUndefined();
+    // A non-ssh override names no remote.
+    expect((await resolveTicketSandbox({ ...d, ticketOverride: () => 'sbx' }, 7)).listed).toBeUndefined();
+  });
+
+  it('a reattach reads only its own project, and an unknown ticket reads every open override', async () => {
+    vi.useFakeTimers();
+    try {
+      const { scheduleSandboxReattach } = await import('./sandboxTicketOps.js');
+      const store = openStore(':memory:');
+      createTicket(store, { key: 'T-1', title: 'one', projectId: 1 });
+      createTicket(store, { key: 'T-2', title: 'two', projectId: 2 });
+      updateTicketFields(store, 2, { agentBackend: 'sbx' });
+      const manifest = { repositories: {} } as unknown as Manifest;
+      const run = (id: number): boolean => scheduleSandboxReattach(deps({ proc: fakeSbxProcess() }), store, manifest, id, () => Promise.resolve(true), vi.fn(), 100);
+      expect(run(1)).toBe(false);
+      expect(run(2)).toBe(true);
+      expect(run(99)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
