@@ -188,6 +188,13 @@ const insideGraphDagNarrow = (): Variant[] => {
  * focuses it, so the fixed card is open when the capture runs and no shot races the delay (the T1400
  * `header-planning-card` precedent). Screenshot-only: the same pages' layout runs open no card (`skipLayout`).
  */
+/**
+ * The graph-card page is ~1085 px tall at 1280 px and its fixed card can reach past the content end, so a full-page
+ * capture in a 720 px viewport flipped between 1085 and 1092 px on CI (the T1099/T1400 flake). A viewport above the
+ * content pins the capture.
+ */
+const GRAPH_CARD_VIEWPORT_H = 1150;
+
 const insideGraphCardVariants = (): Variant[] => {
   const running = INSIDE_CASES.find((x) => x.stage === 'impl' && x.id === 'graph-running');
   const dag = INSIDE_CASES.find((x) => x.stage === 'impl' && x.id === 'graph-dag');
@@ -196,6 +203,7 @@ const insideGraphCardVariants = (): Variant[] => {
     variant('dashboard', 'inside-impl-graph-card', () => stateMessage(running.state()), {
       themes: ALL_THEMES,
       skipLayout: true,
+      viewportHeight: GRAPH_CARD_VIEWPORT_H,
       hover: '.graph-node[data-node-card]',
       focus: '.graph-node[data-node-card]',
     }),
