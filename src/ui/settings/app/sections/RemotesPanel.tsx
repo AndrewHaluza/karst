@@ -10,14 +10,15 @@
  *   repoints or clears a core choice when a remote is renamed or removed).
  * - Every field runs the SAME validator the manifest loader runs (D553,
  *   `manifest/remoteFields.ts`), and its error sits next to the field
- *   (`@ui:UI-R25`, `@ui:SG-16`). Save is the final check.
+ *   (`@ui:UI-R25`, `@ui:SG-16`). A field error blocks the Agents Save, and
+ *   the host validator is the final check.
  * - `keyPath` takes a PATH. The key content is never entered or stored here.
  * - An unconfirmed remote shows the confirm action: it runs zero ssh until the
  *   user allows it (D553), so a probe there would report nothing.
  * - The preflight runs on its own message, so opening or saving the page stays
  *   fast; Re-check sends the same message as the per-core panel.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { RemoteDef, RemoteMode } from '../../../../manifest/types.js';
 import { remoteFieldError } from '../../../../manifest/remoteFields.js';
 import { wantedBackends } from '../../../../agent/backendChoices.js';
@@ -52,15 +53,27 @@ function isRemoteMode(value: string): value is RemoteMode {
 }
 
 export function RemotesPanel() {
-  const { state, edit, send } = useSettingsApp();
+  const { state, edit, send, setPendingErrors } = useSettingsApp();
   const draft = state.draft;
   const names = remoteNames(draft);
   const remotes = draft.remotes ?? {};
   // The raw text of a name or a port being typed. Both can be invalid for a
-  // moment, and the field must keep that text AND show its error; the manifest
-  // keeps the last valid value until the text is acceptable again.
+  // moment, and the field must keep that text AND show its error. A rejected
+  // port goes into the draft, so its error blocks Save (diagnostics.ts). A name
+  // re-keys the row, so a rejected name stays here and is reported below.
   const [nameText, setNameText] = useState<Readonly<Record<string, string>>>({});
   const [portText, setPortText] = useState<Readonly<Record<string, string>>>({});
+
+  // A typed name that is not committed is not in the draft: report its error so
+  // the Agents Save stays blocked while the field shows it (T1415).
+  const nameErrors = Object.entries(nameText).filter(
+    ([name, text]) => remotes[name] !== undefined && text !== name
+      && (remoteFieldError('name', text) !== undefined || remotes[text] !== undefined),
+  ).length;
+  useEffect(() => {
+    setPendingErrors('agents', nameErrors);
+  }, [setPendingErrors, nameErrors]);
+  useEffect(() => () => setPendingErrors('agents', 0), [setPendingErrors]);
 
   const add = (): void => {
     const name = nextRemoteName(draft);
@@ -70,7 +83,6 @@ export function RemotesPanel() {
   const setPort = (name: string, def: RemoteDef, text: string): void => {
     setPortText((current) => ({ ...current, [name]: text }));
     const port = portFromText(text);
-    if (text.trim() !== '' && remoteFieldError('port', port) !== undefined) return;
     const next = withoutField(def, 'port');
     edit((current) => writeRemote(current, name, port === undefined ? next : { ...next, port }));
   };

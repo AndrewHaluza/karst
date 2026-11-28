@@ -42,9 +42,10 @@ const REMOTES: Readonly<Record<string, RemoteDef>> = {
 const WITH_REMOTES = { ...BASE, remotes: REMOTES, agentBackends: { claude: 'ssh:devbox' } } as unknown as Manifest;
 
 function DraftReader() {
-  const { state } = useSettingsApp();
+  const { state, localErrors } = useSettingsApp();
   return (
     <>
+      <span data-testid="agents-errors">{String(localErrors.agents ?? 0)}</span>
       <span data-testid="draft-remotes">{JSON.stringify(state.draft.remotes ?? null)}</span>
       <span data-testid="draft-backends">{JSON.stringify(state.draft.agentBackends ?? null)}</span>
     </>
@@ -155,21 +156,31 @@ describe('Remotes table — field validation uses the manifest rule (D553, UI-R2
     expect(within(row('devbox')).queryByText(/must be a key path under ~\/.ssh\//)).toBeNull();
   });
 
-  it('rejects a port outside 1–65535 and keeps the last valid value in the draft', () => {
+  it('writes a rejected port into the draft, so its error blocks the Agents Save (T1415)', () => {
     mount();
     const port = field('devbox', 'Port');
-    fireEvent.change(port, { target: { value: '0' } });
+    fireEvent.change(port, { target: { value: '99999' } });
     expect(within(row('devbox')).getByText('must be a whole number from 1 to 65535')).toBeTruthy();
-    expect(draftRemotes().devbox!.port).toBe(2222);
+    expect(draftRemotes().devbox!.port).toBe(99999);
+    expect(within(row('devbox')).getByText('dev@devbox.internal:99999')).toBeTruthy();
+    expect(screen.getByTestId('agents-errors').textContent).toBe('1');
     fireEvent.change(port, { target: { value: '2223' } });
     expect(draftRemotes().devbox!.port).toBe(2223);
+    expect(screen.getByTestId('agents-errors').textContent).toBe('0');
   });
 
-  it('rejects an invalid name and keeps the row under its committed key', () => {
+  it('rejects an invalid name, keeps the row under its committed key and blocks the Agents Save', () => {
     mount();
-    fireEvent.change(field('devbox', 'Name'), { target: { value: 'Bad Name' } });
+    const name = field('devbox', 'Name');
+    fireEvent.change(name, { target: { value: 'Bad Name' } });
+    fireEvent.blur(name);
     expect(within(row('devbox')).getByText(/invalid remote name/)).toBeTruthy();
     expect(Object.keys(draftRemotes())).toEqual(['devbox', 'gpu']);
+    expect(screen.getByTestId('agents-errors').textContent).toBe('1');
+    fireEvent.change(name, { target: { value: 'gpu' } });
+    expect(screen.getByTestId('agents-errors').textContent).toBe('1');
+    fireEvent.change(name, { target: { value: 'devbox' } });
+    expect(screen.getByTestId('agents-errors').textContent).toBe('0');
   });
 });
 
