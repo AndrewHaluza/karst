@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /** Owner is the extension-host pid. A live owner keeps its claim only while it refreshes the heartbeat file (arch:GATE-CONCURRENCY). */
@@ -146,11 +146,140 @@ export interface ClaimLease {
 }
 
 const DEFAULT_POLL_MS = 2_000;
+/**
+ * A waiter touches its queue entry on each poll; an entry whose mtime is older than this is
+ * stale, even when its pid is alive (arch:GATE-CONCURRENCY).
+ */
+export const QUEUE_ENTRY_STALE_MS = 3 * DEFAULT_POLL_MS;
+/** Floor for a short poll, so a live waiter is never dropped between two polls. `scripts/gateSlot.mjs` keeps the same rule. */
+const QUEUE_ENTRY_STALE_FLOOR_MS = 30;
+/** Waiters of one pool share this folder (arch:GATE-CONCURRENCY). */
+const QUEUE_DIR = 'queue';
+
+const queueStaleMs = (pollMs: number): number => Math.max(3 * pollMs, QUEUE_ENTRY_STALE_FLOOR_MS);
+
+const queueEntryName = (arrivalMs: number, token: string): string => `${String(arrivalMs).padStart(15, '0')}-${token}`;
+
+/** Write then rename, so another waiter never reads a half-written pid. */
+async function writeQueueEntry(path: string): Promise<void> {
+  const tmp = `${path}.tmp-${randomUUID()}`;
+  await writeFile(tmp, String(process.pid));
+  await rename(tmp, path);
+}
+
+async function queueEntryLive(
+  path: string,
+  isAlive: (pid: number) => boolean,
+  staleMs: number,
+): Promise<boolean> {
+  let pid: number;
+  try {
+    pid = Number(((await readFile(path, 'utf8')) as string).trim());
+  } catch {
+    return false;
+  }
+  if (!Number.isInteger(pid) || !isAlive(pid)) return false;
+  try {
+    return Date.now() - (await stat(path)).mtimeMs < staleMs;
+  } catch {
+    return false;
+  }
+}
+
+/** Live queue entries in arrival order (the name sorts by arrival ms). Dead or stale entries are removed best effort. */
+async function liveQueueEntries(
+  queueDir: string,
+  isAlive: (pid: number) => boolean,
+  staleMs: number,
+): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await readdir(queueDir);
+  } catch {
+    return [];
+  }
+  const live: string[] = [];
+  for (const name of names) {
+    if (!/^\d{15}-/.test(name)) continue;
+    const path = join(queueDir, name);
+    if (await queueEntryLive(path, isAlive, staleMs)) live.push(path);
+    else await rm(path, { force: true }).catch(() => undefined);
+  }
+  return live.sort();
+}
+
+/** How many `slot-<n>` claims exist right now. */
+async function countHeld(dir: string): Promise<number> {
+  try {
+    return (await readdir(dir)).filter((name) => /^slot-\d+$/.test(name)).length;
+  } catch {
+    return 0;
+  }
+}
+
+/** The lease for a slot this caller just claimed; the heartbeat keeps the claim alive. */
+function heldLease(dir: string, slot: number, token: string, heartbeatMs: number): ClaimLease {
+  const claimPath = join(dir, `slot-${slot}`);
+  const ownsClaim = async (): Promise<boolean> => {
+    try {
+      return ((await readFile(join(claimPath, 'token'), 'utf8')) as string).trim() === token;
+    } catch {
+      return false;
+    }
+  };
+  const beat = setInterval(() => { void heartbeat(); }, heartbeatMs);
+  beat.unref();
+  async function heartbeat(): Promise<void> {
+    if (!(await ownsClaim())) {
+      clearInterval(beat);
+      return;
+    }
+    try {
+      const now = new Date();
+      await utimes(join(claimPath, 'heartbeat'), now, now);
+    } catch {
+      clearInterval(beat);
+    }
+  }
+  let released = false;
+  return {
+    slot,
+    release: async () => {
+      if (released) return;
+      released = true;
+      clearInterval(beat);
+      if (await ownsClaim()) await rm(claimPath, { recursive: true, force: true });
+    },
+  };
+}
+
+async function claimFreeSlot(
+  dir: string,
+  slots: number,
+  rules: StaleRules,
+  token: string,
+  heartbeatMs: number,
+): Promise<ClaimLease | undefined> {
+  for (let slot = 0; slot < slots; slot++) {
+    if (!(await tryClaim(dir, slot, rules, token))) continue;
+    return heldLease(dir, slot, token, heartbeatMs);
+  }
+  return undefined;
+}
+
+async function sleepOrAbort(pollMs: number, signal?: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, pollMs);
+    signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+  });
+}
 
 /**
  * Lease one of `slots` host-wide slots from a claim-directory pool. Waits while
  * every slot is held; never shares one. A slot whose owner pid is dead, or whose
- * heartbeat is stale, is reclaimed. Rejects with "aborted" when the signal fires during the wait.
+ * heartbeat is stale, is reclaimed. Waiters of one pool are served in arrival
+ * order through a file queue in `<dir>/queue/` (arch:GATE-CONCURRENCY). Rejects
+ * with "aborted" when the signal fires during the wait.
  */
 export async function leaseClaimSlot(opts: ClaimLeaseOptions): Promise<ClaimLease> {
   if (!Number.isInteger(opts.slots) || opts.slots < 1) {
@@ -160,54 +289,50 @@ export async function leaseClaimSlot(opts: ClaimLeaseOptions): Promise<ClaimLeas
   const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
   const heartbeatMs = opts.heartbeatMs ?? CLAIM_HEARTBEAT_MS;
   const heartbeatStaleMs = opts.heartbeatStaleMs ?? CLAIM_HEARTBEAT_STALE_MS;
+  const queueMs = queueStaleMs(pollMs);
   const rules: StaleRules = { isAlive, heartbeatStaleMs, heartbeatMs, suspects: new Map() };
   const token = randomUUID();
   await mkdir(opts.dir, { recursive: true });
-  let waited = false;
-  for (;;) {
-    if (opts.signal?.aborted) throw new Error('claim lease aborted');
-    for (let slot = 0; slot < opts.slots; slot++) {
-      if (!(await tryClaim(opts.dir, slot, rules, token))) continue;
-      const claimPath = join(opts.dir, `slot-${slot}`);
-      const ownsClaim = async (): Promise<boolean> => {
-        try {
-          return ((await readFile(join(claimPath, 'token'), 'utf8')) as string).trim() === token;
-        } catch {
-          return false;
-        }
-      };
-      const beat = setInterval(() => { void heartbeat(); }, heartbeatMs);
-      beat.unref();
-      const heartbeat = async (): Promise<void> => {
-        if (!(await ownsClaim())) {
-          clearInterval(beat);
-          return;
-        }
-        try {
-          const now = new Date();
-          await utimes(join(claimPath, 'heartbeat'), now, now);
-        } catch {
-          clearInterval(beat);
-        }
-      };
-      let released = false;
-      return {
-        slot,
-        release: async () => {
-          if (released) return;
-          released = true;
-          clearInterval(beat);
-          if (await ownsClaim()) await rm(claimPath, { recursive: true, force: true });
-        },
-      };
+  const queueDir = join(opts.dir, QUEUE_DIR);
+  let entry: string | undefined;
+  try {
+    // Fast path: a caller claims at once only when no waiter is queued ahead of it.
+    if ((await liveQueueEntries(queueDir, isAlive, queueMs)).length === 0) {
+      const lease = await claimFreeSlot(opts.dir, opts.slots, rules, token, heartbeatMs);
+      if (lease !== undefined) return lease;
     }
-    if (!waited) {
-      opts.onWait?.(opts.slots);
-      waited = true;
+    // Join once, keeping the arrival time of this first write.
+    entry = join(queueDir, queueEntryName(Date.now(), token));
+    await mkdir(queueDir, { recursive: true });
+    await writeQueueEntry(entry);
+    const ownEntry = entry;
+    let waited = false;
+    for (;;) {
+      if (opts.signal?.aborted) throw new Error('claim lease aborted');
+      if (!waited) {
+        opts.onWait?.(opts.slots);
+        waited = true;
+      }
+      const now = new Date();
+      await utimes(ownEntry, now, now).catch(async () => {
+        // Another waiter dropped our entry by mistake; put the same arrival back.
+        await writeQueueEntry(ownEntry);
+      });
+      const live = await liveQueueEntries(queueDir, isAlive, queueMs);
+      const rank = live.indexOf(ownEntry);
+      const held = await countHeld(opts.dir);
+      // Only a waiter that is first in line, among the slots not yet held, may claim.
+      if (rank >= 0 && rank < Math.max(1, opts.slots - held)) {
+        const lease = await claimFreeSlot(opts.dir, opts.slots, rules, token, heartbeatMs);
+        if (lease !== undefined) {
+          await rm(ownEntry, { force: true });
+          entry = undefined;
+          return lease;
+        }
+      }
+      await sleepOrAbort(pollMs, opts.signal);
     }
-    await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, pollMs);
-      opts.signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
-    });
+  } finally {
+    if (entry !== undefined) await rm(entry, { force: true }).catch(() => undefined);
   }
 }
