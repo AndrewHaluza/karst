@@ -191,6 +191,7 @@ export function buildSandbox(
     rewritten: agentContext.sandboxRewritten?.(ticket.id) ?? false,
     shell: sandboxed ? agentContext.sandboxShell?.(ticket.id) : undefined,
     agentSandbox: agentContext.agentSandbox,
+    remotes: agentContext.remotes,
     placement,
   });
 }

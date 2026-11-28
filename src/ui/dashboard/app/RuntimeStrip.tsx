@@ -27,6 +27,22 @@ const CARRY_TEXT = 'Host branch was rewritten — sync refused. Sandbox commits 
 const BACKEND_NAME: Record<DashboardSandboxView['backend'], string> = { docker: 'Docker', sbx: 'sbx', host: 'Host', ssh: 'SSH' };
 const WORKSPACE_TEXT: Record<DashboardSandboxView['workspace'], string> = { clone: 'Isolated git clone', worktree: 'Host git worktree' };
 
+/** The checkpoint of an ssh remote: a direct remote prompts, a docker remote sandboxes (`arch:AC-67`). */
+function sshModeText(mode: 'direct' | 'docker' | undefined): string {
+  return mode === 'docker' ? 'sandboxed' : 'prompted';
+}
+
+/** The dropdown name: `ssh · <remote>` when the remote is known, the plain backend word otherwise. */
+function backendText(sandbox: DashboardSandboxView): string {
+  return sandbox.ssh === undefined ? (BACKEND_NAME[sandbox.backend] ?? 'SSH') : `ssh · ${sandbox.ssh.remote}`;
+}
+
+/** The mark: a machine for a host run or a direct remote, the sandbox box for a container. */
+function backendIcon(sandbox: DashboardSandboxView): string {
+  if (sandbox.backend === 'host') return 'device-desktop';
+  return sandbox.ssh !== undefined && sandbox.ssh.mode !== 'docker' ? 'device-desktop' : 'box';
+}
+
 /** The network fact as a short phrase: an allowlist (sbx policy or docker proxy) reads "Allowlist proxy". */
 function networkText(network: string): string {
   if (network.includes('allowlist')) return 'Allowlist proxy';
@@ -41,6 +57,11 @@ function secondaryText(sandbox: DashboardSandboxView): { readonly text: string; 
   if (sandbox.backend === 'host') {
     const protectedRun = sandbox.hostProtection === 'core-native';
     return { text: `${protectedRun ? 'protected' : 'unprotected'} · worktree`, tone: protectedRun ? 'ok' : 'warn' };
+  }
+  if (sandbox.ssh !== undefined) {
+    // A direct remote reads prompted: it is a placement, not a sandbox (`arch:AC-67`).
+    const mode = sshModeText(sandbox.ssh.mode);
+    return { text: `${mode} · ${WORKSPACE_TEXT[sandbox.workspace]} · ${networkText(sandbox.network)}`.toLowerCase(), tone: sandbox.ssh.mode === 'docker' ? 'ok' : 'warn' };
   }
   return { text: `${WORKSPACE_TEXT[sandbox.workspace]} · ${networkText(sandbox.network)}`.toLowerCase(), tone: null };
 }
@@ -136,17 +157,26 @@ function Row({ icon, label, children }: { readonly icon: ReactNode; readonly lab
 
 function SandboxDetails({ sandbox, onSettings }: { readonly sandbox: DashboardSandboxView; readonly onSettings: () => void }) {
   const host = sandbox.backend === 'host';
+  const remote = sandbox.ssh;
   const protectedRun = sandbox.hostProtection === 'core-native';
+  // An ssh remote shows its mode where a host run shows its protection: direct prompts, docker sandboxes.
+  const sshMode = remote === undefined ? undefined : sshModeText(remote.mode);
   const protIcon = protectedRun ? 'shield-check' : 'alert-triangle';
   return (
     <>
       <div className="rs-pop-h">
-        <Icon name={host ? 'device-desktop' : 'box'} />
-        <span>{BACKEND_NAME[sandbox.backend]}</span>
+        <Icon name={backendIcon(sandbox)} />
+        <span>{backendText(sandbox)}</span>
         {host ? (
           <span className={`rs-chip ${protectedRun ? 'ok' : 'warn'}`}>
             <Icon name={protIcon} />
             {protectedRun ? 'protected' : 'unprotected'}
+          </span>
+        ) : null}
+        {sshMode !== undefined ? (
+          <span className={`rs-chip ${remote?.mode === 'docker' ? 'ok' : 'warn'}`}>
+            <Icon name={remote?.mode === 'docker' ? 'shield-check' : 'alert-triangle'} />
+            {sshMode}
           </span>
         ) : null}
       </div>
@@ -157,6 +187,11 @@ function SandboxDetails({ sandbox, onSettings }: { readonly sandbox: DashboardSa
         {host ? (
           <Row icon={<Icon name={protIcon} />} label="Protection">
             {protectedRun ? 'Core-native OS sandbox' : 'None — tool use is prompted'}
+          </Row>
+        ) : null}
+        {remote !== undefined ? (
+          <Row icon={<Icon name={remote?.mode === 'docker' ? 'shield-check' : 'alert-triangle'} />} label="Protection">
+            {remote.mode === 'docker' ? 'Docker on the remote' : 'None — tool use is prompted'}
           </Row>
         ) : null}
       </div>
@@ -306,9 +341,13 @@ export const RuntimeStrip = memo(function RuntimeStrip() {
               title={`Sandbox details — ${secondary.text}`}
               onClick={() => toggle('sandbox')}
             >
-              <Icon name={host ? 'device-desktop' : 'box'} />
-              <span className="rs-name">{BACKEND_NAME[sandbox.backend]}</span>
-              <span className={secondary.tone ? `rs-sub rs-sub--sandbox rs-sub--${secondary.tone}` : 'rs-sub rs-sub--sandbox'} title={secondary.text}>{secondary.text}</span>
+              <Icon name={backendIcon(sandbox)} />
+              <span className="rs-name">{backendText(sandbox)}</span>
+              <span
+                className={secondary.tone ? `rs-sub rs-sub--sandbox rs-sub--${secondary.tone}` : 'rs-sub rs-sub--sandbox'}
+                title={secondary.text}
+                aria-label={secondary.text}
+              >{secondary.text}</span>
               <Icon name="chevron-down" />
             </button>
             <div ref={sandboxPopRef} className={open === 'sandbox' ? 'rs-pop rs-pop--sandbox open' : 'rs-pop rs-pop--sandbox'} role="dialog" aria-label="Sandbox details">

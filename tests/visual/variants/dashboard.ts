@@ -397,6 +397,18 @@ const HOST_VIEW: SandboxView = {
   carry: false,
   shell: { available: false, why: 'No sandbox yet' },
 };
+/** D825: an ssh remote in the strip — direct reads prompted, docker reads sandboxed (`arch:AC-67`). */
+const SSH_DIRECT_VIEW: SandboxView = {
+  backend: 'ssh',
+  core: 'claude',
+  workspace: 'clone',
+  network: 'none enforced',
+  actions: true,
+  carry: false,
+  ssh: { remote: 'devbox', mode: 'direct' },
+  shell: { available: true, why: null },
+};
+const SSH_DOCKER_VIEW: SandboxView = { ...SSH_DIRECT_VIEW, ssh: { remote: 'build', mode: 'docker' }, network: 'allowlist proxy on an internal network' };
 
 /** `[id, patch, open]`: `open` is the popover a state needs open to show what it changes (T1357). */
 const RUNTIME_STATES: ReadonlyArray<readonly [string, (s: DashboardState) => DashboardState, RuntimeOpen?]> = [
@@ -410,6 +422,10 @@ const RUNTIME_STATES: ReadonlyArray<readonly [string, (s: DashboardState) => Das
   ['host-note', (s) => ({ ...s, sandbox: { ...HOST_VIEW, hostProtection: 'prompted', note: 'antigravity: sbx backend unsupported' } })],
   ['locked', (s) => ({ ...s, sandbox: SBX_VIEW, agentSession: s.agentSession && { ...s.agentSession, canSwitch: false } })],
   ['idle-effort', (s) => ({ ...s, agentState: 'idle', sandbox: SBX_VIEW, agentSession: s.agentSession && { ...s.agentSession, effort: 'high' } })],
+  // D825: the ssh strip, direct (prompted) and docker (sandboxed), and the open details of the docker remote.
+  ['ssh-direct', (s) => ({ ...s, sandbox: SSH_DIRECT_VIEW })],
+  ['ssh-docker', (s) => ({ ...s, sandbox: SSH_DOCKER_VIEW })],
+  ['ssh-docker-open', (s) => ({ ...s, sandbox: SSH_DOCKER_VIEW }), 'sandbox'],
 ];
 const RUNTIME_TIERS = [['wide', 1100], ['mid', 800], ['narrow', 400]] as const;
 
@@ -417,7 +433,7 @@ const RUNTIME_TIERS = [['wide', 1100], ['mid', 800], ['narrow', 400]] as const;
  * The runtime strip, one scenario per state. T1352 (@ui:VISUAL-VARIANTS): every state records `wide`; only the full
  * strip and the long wrapping note also record `mid` and `narrow`. Both open popovers keep every tier.
  */
-const RUNTIME_MULTI_WIDTH: ReadonlySet<string> = new Set(['docker', 'host-note']);
+const RUNTIME_MULTI_WIDTH: ReadonlySet<string> = new Set(['docker', 'host-note', 'ssh-direct', 'ssh-docker']);
 
 const runtimeStripVariants = (): Variant[] => [
   ...RUNTIME_STATES.flatMap(([id, patch, open]) =>
@@ -440,6 +456,8 @@ const runtimeStripVariants = (): Variant[] => [
   ),
   // The first runtime variant keeps full layout checks (the strip is new page layout).
   variant('dashboard', 'sandbox-on', dashboardScenario('running', 2, (s) => ({ ...s, sandbox: SBX_VIEW }))),
+  // D825: the ssh strip also keeps full layout checks, so the longer `prompted · …` row proves UI-R43 at every width.
+  variant('dashboard', 'sandbox-ssh-direct', dashboardScenario('running', 2, (s) => ({ ...s, sandbox: SSH_DIRECT_VIEW }))),
 ];
 
 /**
