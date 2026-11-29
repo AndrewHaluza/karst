@@ -47,6 +47,7 @@ import {
   slugCommandName,
 } from './workflowCommand.js';
 import { withStamp, writeGeneratedArtifact } from './generatedArtifact.js';
+import { writeSkillPackSkills } from './skillPackMaterialize.js';
 import { renderTestSkill } from './testSkill.js';
 import { headlessFailureError } from './cliFailure.js';
 import { renderConsoleStream } from './consoleFormat.js';
@@ -479,6 +480,7 @@ export class CodexAdapter implements AgentAdapter {
     hookChannel: SUPPORTED,
     endpointRebind: SUPPORTED,
     mcpIsolationHeadless: SUPPORTED,
+    mcpServersHeadless: SUPPORTED,
     toolActivity: SUPPORTED,
     skillDiscovery: SUPPORTED,
     entryOrchestrators: SUPPORTED,
@@ -742,6 +744,14 @@ export class CodexAdapter implements AgentAdapter {
       if (wrote && isNew) owned.add(testSkillDir);
     }
 
+    // Karst-owned skill packs (§ skill packs): SKILL.md text beside `karst-test`
+    // in the same `.agents/skills` folder the core discovers.
+    if (opts.skillPacks?.length) {
+      for (const dir of writeSkillPackSkills(join(opts.sessionDir, '.agents', 'skills'), opts.skillPacks)) {
+        owned.add(dir);
+      }
+    }
+
     let entryInvocations: Partial<Record<import('./workflowCommand.js').EntryBasename, string>> | undefined;
     if (opts.cliContextPrefix) {
       const commandEntries: {
@@ -870,11 +880,20 @@ export class CodexAdapter implements AgentAdapter {
         // Every config-defined server is disabled. A server the RUN itself
         // registers (D842's pack servers) must be excluded here before it is
         // pushed, because disabling it would silently drop it from the run.
-        const disable = codexMcpDisableOverride(configured.names);
+        const packNames = new Set(Object.keys(opts.mcpServers ?? {}));
+        const disable = codexMcpDisableOverride(
+          configured.names.filter((name) => !packNames.has(name)),
+        );
         if (disable) args.push('--config', disable);
       } else {
         console.warn(`[agent:codex] headless MCP isolation incomplete: ${configured.reason}`);
       }
+    }
+    // § skill packs: the isolation above disabled the operator's servers, and a
+    // `--config` override is MERGED (never a reset) on codex-cli 0.166.0, so the
+    // role's pack servers ride AFTER it and stay enabled. Absent → no pair.
+    if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
+      args.push(...codexMcpConfigArgs(opts.mcpServers));
     }
     if (opts.model) args.push('--model', opts.model);
     if (opts.effort) args.push('--config', `model_reasoning_effort=${opts.effort}`);

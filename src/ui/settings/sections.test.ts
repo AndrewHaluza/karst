@@ -93,6 +93,7 @@ describe('settings sections — vocabulary', () => {
         'remotes',
         'repositories',
         'review',
+        'skillPacks',
         'stopServersOnDone',
         'subtasks',
         'terminalNameTemplate',

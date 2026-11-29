@@ -203,6 +203,7 @@ import {
 } from './agent/entrySeed.js';
 import { shouldResumeSession } from './agent/resumeDecision.js';
 import { launchHasMcp } from './agent/karstCommandText.js';
+import { launchSkillPacksForTicket } from './extension/ops/skillPackLaunchOps.js';
 import { markerStageFor } from './agent/markerStage.js';
 import { agyPointerBusy, type AgyWatchState } from './agent/agyConversationWatch.js';
 import { type AgyUsageState } from './agent/agyUsageWatch.js';
@@ -6891,6 +6892,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         cliEntry: cliLit.cli,
         dbPath: cliLit.db,
       });
+      // Karst-owned skill packs (§ skill packs): `hasMcp` is the ONE "the karst
+      // MCP server exists in this launch" signal, so a launch without it skips
+      // every pack with that reason (one host event each, never a failure).
+      const launchPacks = launchSkillPacksForTicket({ store: localStore, ticketId, projectId: t.projectId, manifest: currentManifest(), mcpInLaunch: hasMcp, warn: (m) => logger.warn(m) });
       const markerInstruction = launchMarkerInstruction({ backend: launchBackend, stage: markerStage, core: launchProvider, stagePrefix: (stage) => buildCliStagePrefix(cliTok, stage), ticketKey: t.key || String(ticketId), hasMcp });
 
       // Materialize the ticket's approach package (and/or its chosen solo agent)
@@ -6927,6 +6932,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             cliFixBriefPrefix: buildCliFixBriefPrefix(cliTok),
             cliConflictBriefPrefix: buildCliConflictBriefPrefix(cliTok),
             mcp: hasMcp,
+            ...(launchPacks.skillPacks.length > 0 ? { skillPacks: launchPacks.skillPacks } : {}),
           });
         }
       } catch (error) {
@@ -7161,6 +7167,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             ...(sessionInstructions ? { instructions: sessionInstructions } : {}),
             // Carries `dbPath` too — the same literal set the seed was composed from.
             ...cliSessionInput(cliLit),
+            ...(Object.keys(launchPacks.servers).length > 0 ? { mcpExtraServers: launchPacks.servers } : {}),
             debug: (message: string) => logger.debug(message),
             sandbox: currentManifest()?.agentSandbox === true, onSandboxMode: (line: string) => logger.info(`[session] ticket ${t.key ?? ticketId} agent mode: ${line}`), // AC-31
             ...launchBackend.options, // AC-32

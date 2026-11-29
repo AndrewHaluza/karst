@@ -44,6 +44,7 @@ export const SECTION_OF: Readonly<Record<keyof Manifest, ManifestSection>> = {
   agents: 'agents',
   processes: 'agents',
   agentPresets: 'agents',
+  skillPacks: 'agents',
   activeAgentPreset: 'agents',
   defaultAgentPreset: 'agents',
   agentBackends: 'agents',

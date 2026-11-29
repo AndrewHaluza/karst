@@ -609,6 +609,34 @@ describe('SessionManager', () => {
     }
   });
 
+  it('merges skill-pack servers into the launch MCP config after the karst entry', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'karst-session-mcp-extra-'));
+    try {
+      const { host, terminals } = fakeHost();
+      const mgr = new DefaultedSessionManager(host, () => ({
+        endpointUrl: 'http://127.0.0.1:4567/hooks',
+        configDir: dir,
+        launchId,
+      }));
+      mgr.openSession(new ClaudeAdapter(), 7, '/wt/a', { key: 'K-1' }, undefined, undefined, undefined, undefined, undefined, undefined, {
+        cliEntry: '/cli/main.js',
+        dbPath: '/db',
+        ticketKey: 'K-1',
+        mcpExtraServers: { 'karst-fake': { command: 'node', args: ['/fake/server.js'] } },
+      });
+
+      const args = terminals[0]!.shellArgs;
+      const configPath = args[args.indexOf('--mcp-config') + 1]!;
+      const written = JSON.parse(readFileSync(configPath, 'utf8')) as {
+        mcpServers: Record<string, { command: string; args: string[] }>;
+      };
+      expect(Object.keys(written.mcpServers)).toEqual(['karst', 'karst-fake']);
+      expect(written.mcpServers['karst-fake']).toEqual({ command: 'node', args: ['/fake/server.js'] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   describe('provider-native sandbox (AC-31)', () => {
     const open = (adapter: AgentAdapter, cwd: string, extra: Record<string, unknown>) => {
       const { host, terminals } = fakeHost();

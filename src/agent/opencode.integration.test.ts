@@ -1502,6 +1502,40 @@ describe('OpencodeAdapter approach materialization', () => {
     expect(result.entryInvocations?.['start-task']).toBe('/karst-start-task');
   });
 
+  it('writes an active skill pack beside karst-test and rewrites it next launch', () => {
+    const worktree = makeWorktree();
+    const adapter = new OpencodeAdapter();
+    const write = (skillMd: string) =>
+      adapter.materializeApproach!({
+        baseDir: makeBasePackage('rpi', []),
+        sessionDir: worktree,
+        pkg: { id: 'rpi', label: 'RPI' },
+        cliTestPrefix: 'node "/ext/cli.js" test',
+        skillPacks: [{ id: 'karst-fake', skillMd }],
+      });
+
+    const first = write('# First body\n');
+    const skill = join(worktree, '.opencode', 'skills', 'karst-fake', 'SKILL.md');
+    expect(readFileSync(skill, 'utf8')).toContain('# First body');
+    expect(first.ownedPaths).toContain(join(worktree, '.opencode', 'skills', 'karst-fake'));
+    expect(existsSync(join(worktree, '.opencode', 'skills', 'karst-test', 'SKILL.md'))).toBe(true);
+
+    const second = write('# Second body\n');
+    expect(readFileSync(skill, 'utf8')).toContain('# Second body');
+    expect(second.ownedPaths).not.toContain(join(worktree, '.opencode', 'skills', 'karst-fake'));
+  });
+
+  it('with no skillPacks writes no pack folder', () => {
+    const worktree = makeWorktree();
+    new OpencodeAdapter().materializeApproach!({
+      baseDir: makeBasePackage('rpi', []),
+      sessionDir: worktree,
+      pkg: { id: 'rpi', label: 'RPI' },
+      cliTestPrefix: 'node "/ext/cli.js" test',
+    });
+    expect(existsSync(join(worktree, '.opencode', 'skills', 'karst-fake'))).toBe(false);
+  });
+
   it('all four created files appear in ownedPaths on first creation only', () => {
     const worktree = makeWorktree();
     const result = new OpencodeAdapter().materializeApproach!({

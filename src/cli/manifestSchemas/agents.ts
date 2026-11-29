@@ -3,6 +3,8 @@ import { BACKEND_CORES, allowedBackends } from '../../agent/backendChoices.js';
 import { SSH_CORES } from '../../agent/sandboxCores.js';
 import { PRESET_CAPABILITIES, type PresetCapability } from '../../manifest/types.js';
 import { PROCESS_KEYS } from '../../manifest/validate/processAssignments.js';
+import { MAX_SKILL_PACKS } from '../../manifest/validate/skillPacks.js';
+import { SKILL_PACK_ID_PATTERN, SKILL_PACK_ROLES } from '../../skillPacks/registry.js';
 import {
   BOOLEAN,
   NON_EMPTY_STRING,
@@ -107,6 +109,9 @@ const REMOTE: JsonSchema = strictObject(
   ['host', 'user', 'mode', 'remoteDir'],
 );
 
+/** A pack id is an MCP server name (`karst-<slug>`), never the karst server. */
+const SKILL_PACK_ID = `^${SKILL_PACK_ID_PATTERN.source}$`;
+
 /** Agents tab: the Default row, per-role pins, presets, agent profiles and backends. `quota` is out of band (project schema). */
 export const AGENTS_SCHEMA: JsonSchema = {
   type: 'object',
@@ -130,6 +135,17 @@ export const AGENTS_SCHEMA: JsonSchema = {
     },
     activeAgentPreset: STRING,
     defaultAgentPreset: STRING,
+    skillPacks: {
+      type: 'object',
+      maxProperties: MAX_SKILL_PACKS,
+      propertyNames: { type: 'string', pattern: SKILL_PACK_ID },
+      // Each role named once is a validator rule (`uniqueItems` is not in the
+      // CLI subset), so the schema pins the vocabulary and non-empty shape.
+      additionalProperties: strictObject(
+        { roles: { type: 'array', items: enumOf(SKILL_PACK_ROLES), minItems: 1 } },
+        ['roles'],
+      ),
+    },
     agentBackends: strictObject(BACKEND_PROPERTIES),
     remotes: {
       type: 'object',

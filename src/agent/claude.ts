@@ -2,8 +2,9 @@ import { createHostSessionRunner } from './sessionRunner.js';
 import { accountForLaunch, accountLaunchFor, accountReaderEnv, accountSpawnEnv } from './accounts/registry.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync, copyFileSync, cpSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync, cpSync, readFileSync } from 'node:fs';
 import { join, dirname, isAbsolute } from 'node:path';
+import { tmpdir } from 'node:os';
 import type {
   AgentAdapter,
   AgentCapabilities,
@@ -38,6 +39,7 @@ import {
   RESERVED_BASENAMES,
 } from './workflowCommand.js';
 import { withStamp, writeGeneratedArtifact } from './generatedArtifact.js';
+import { writeSkillPackSkills } from './skillPackMaterialize.js';
 import { renderTestSkill } from './testSkill.js';
 import { writeHookSettings } from './settings.js';
 import { claudeSandboxSettings } from './claudeSandbox.js';
@@ -211,6 +213,7 @@ export class ClaudeAdapter implements AgentAdapter {
     hookChannel: SUPPORTED,
     endpointRebind: SUPPORTED,
     mcpIsolationHeadless: SUPPORTED,
+    mcpServersHeadless: SUPPORTED,
     toolActivity: SUPPORTED,
     skillDiscovery: SUPPORTED,
     entryOrchestrators: SUPPORTED,
@@ -483,7 +486,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const hasWorkflow = (opts.pkg.workflow?.length ?? 0) > 0;
     const solo = opts.soloAgent;
     if (solo) assertSafeAgentName(solo.name);
-    if (artifacts.length === 0 && !hasWorkflow && !solo && !opts.cliContextPrefix) {
+    if (artifacts.length === 0 && !hasWorkflow && !solo && !opts.cliContextPrefix && !opts.skillPacks?.length) {
       return { extraArgs: [], ownedPaths: [] };
     }
     if (opts.pkg.id === KARST_PLUGIN_NAME) {
@@ -621,6 +624,14 @@ export class ClaudeAdapter implements AgentAdapter {
       );
     }
 
+    // Karst-owned skill packs (§ skill packs): the SKILL.md text of each ACTIVE
+    // pack, beside `karst-test` in the same plugin the session loads. A skipped
+    // pack never reaches here — the launch reports it as a host event.
+    if (opts.skillPacks?.length) {
+      const { dir: karstDir } = ensureKarstPlugin();
+      owned.push(...writeSkillPackSkills(join(karstDir, 'skills'), opts.skillPacks));
+    }
+
     let entryInvocations: Partial<Record<import('./workflowCommand.js').EntryBasename, string>> | undefined;
     if (opts.cliContextPrefix) {
       const { dir } = ensureKarstPlugin();
@@ -749,6 +760,23 @@ export class ClaudeAdapter implements AgentAdapter {
     // Unconditional — never threaded through an opts field, because no
     // headless caller should ever want this omitted.
     const args = ['-p', '--output-format', 'json', '--strict-mcp-config'];
+    // § skill packs: the run keeps its isolation (`--strict-mcp-config` above)
+    // and registers ONLY the role's karst-owned pack servers, from a temp file
+    // of this run. `-p` mode never prompts, so each pack server's tools must
+    // also be explicitly allowed (`--allowedTools mcp__<id>`) or the agent
+    // cannot call them. Absent → no flag, exactly the old argv.
+    let packDir: string | undefined;
+    const packIds = Object.keys(opts.mcpServers ?? {});
+    if (packIds.length > 0 && opts.mcpServers) {
+      packDir = mkdtempSync(join(tmpdir(), 'karst-mcp-'));
+      const configFile = join(packDir, 'mcp.json');
+      writeFileSync(configFile, JSON.stringify({ mcpServers: opts.mcpServers }));
+      args.push('--mcp-config', configFile);
+      args.push('--allowedTools', packIds.map((id) => `mcp__${id}`).join(','));
+    }
+    const removePackConfig = (): void => {
+      if (packDir) rmSync(packDir, { recursive: true, force: true });
+    };
     if (opts.resume) args.push('--resume', opts.resume);
     // A resolved launch model must pin the run: without `--model` the CLI falls
     // back to its own default (settings.json `"model"`, or the alias), which was
@@ -875,18 +903,27 @@ export class ClaudeAdapter implements AgentAdapter {
             }
           : undefined,
       });
-    let r = await spawn(args2);
-    // An older CLI can reject the minimal-context flags as unknown options.
-    // Run the call once more without them: these lanes must not turn into
-    // `execution-failed` because of an optimisation.
-    if (minimal && r.exitCode !== 0 && rejectsMinimalContextFlag(r.stdout, r.stderr)) {
-      opts.debug?.(
-        `[agent:claude] minimal context: the CLI rejected ${minimalFlags.join(' ')} as an unknown option — retrying once without them`,
-      );
-      args2 = buildArgs(false, startAttempt());
-      logSpawn(args2);
+    let r: Awaited<ReturnType<typeof spawn>>;
+    try {
       r = await spawn(args2);
+      // An older CLI can reject the minimal-context flags as unknown options.
+      // Run the call once more without them: these lanes must not turn into
+      // `execution-failed` because of an optimisation.
+      if (minimal && r.exitCode !== 0 && rejectsMinimalContextFlag(r.stdout, r.stderr)) {
+        opts.debug?.(
+          `[agent:claude] minimal context: the CLI rejected ${minimalFlags.join(' ')} as an unknown option — retrying once without them`,
+        );
+        args2 = buildArgs(false, startAttempt());
+        logSpawn(args2);
+        r = await spawn(args2);
+      }
+    } catch (error) {
+      // The pack config file was needed only for the CLI run's lifetime; drop it
+      // on an abort/timeout rejection too, so no temp file outlives its call.
+      removePackConfig();
+      throw error;
     }
+    removePackConfig();
     if (consoleOutput) {
       if (r.stdout.length > 0) {
         emitConsoleText(consoleOutput, 'stdout', claudeConsoleLine(r.stdout));

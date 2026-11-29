@@ -521,6 +521,18 @@ export type TicketProvider = 'clickup' | 'manual';
 export type AgentProvider = 'claude' | 'codex' | 'antigravity' | 'opencode' | 'opencode2';
 
 /**
+ * The roles a bundled, karst-owned skill pack can be given to (§ skill packs).
+ * A closed vocabulary: a pack reaches only these roles, never review/planning.
+ */
+export type SkillPackRole = 'implementation' | 'uatTester';
+
+/** One `skillPacks:` entry: the roles this karst-bundled pack is active for. */
+export interface SkillPackConfig {
+  /** At least one role, each named once. */
+  roles: SkillPackRole[];
+}
+
+/**
  * Project-level templates for the git/GitHub artifacts Karst creates itself: the
  * ticket's worktree branch (scope stage) and the fallback commit + new pull
  * request (ship stage).
@@ -1107,6 +1119,15 @@ export interface Manifest {
    * a slot on every capability (§6).
    */
   agentPresets?: Record<string, AgentPreset>;
+  /**
+   * Bundled, karst-OWNED skill packs, keyed by pack id (which is also the MCP
+   * server name, `karst-<slug>`). A pack gives a role a SKILL.md and one MCP
+   * server entry: the interactive ticket session (`implementation`) or the
+   * headless UAT tester (`uatTester`). The known ids are the bundled registry
+   * (`BUNDLED_SKILL_PACKS`), never a user-supplied server — `@arch:APP-06`
+   * stays. Absent → no pack, and every launch is byte-identical to before.
+   */
+  skillPacks?: Record<string, SkillPackConfig>;
   /**
    * The preset applied to every ticket that names none of its own. Must
    * reference a key of `agentPresets` — an unknown name is refused at load,

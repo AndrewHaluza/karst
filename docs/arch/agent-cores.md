@@ -33,6 +33,7 @@ Everything that is true of every agent core, and the places a core-specific fix 
 - Subscription quota probe sources across agent cores
 - Every launch in a karst-owned cwd PRE-TRUSTS it
 - Autonomous permissions only inside an enforced sandbox
+- Skill packs are karst-owned bundles, scoped to a role
 - Sandbox backends — the ssh backend
 - Agent accounts — one active account per core
 - The Channels tab is a read-only map of every agent channel
@@ -118,6 +119,19 @@ claude has one environment key of its own: on darwin, when the inherited `$SHELL
 
 An oversized kickoff has ONE argv backstop on the seam — see AC-41.
 END_DOC_BLOCK: [@arch:AC-52]
+
+## [@arch:SKILLPACKS] Skill packs are karst-owned bundles — a SKILL.md and ONE MCP server, scoped to a role
+
+A skill pack gives an agent a capability karst SHIPS: a SKILL.md body plus one MCP server entry. Only bundled packs exist — the manifest's `skillPacks` names an id from `BUNDLED_SKILL_PACKS` (`src/skillPacks/registry.ts`) and grants it a role (`implementation` = the interactive ticket session, `uatTester` = the headless UAT tester). Users cannot register a server here, so `@arch:APP-06` is unchanged. A pack id IS its MCP server name and must match `^karst-[a-z0-9-]+$`, which excludes the `karst` server itself. This ticket ships an EMPTY registry: the seam lands before the first real pack (`karst-browser`), so a user sees no change.
+
+`resolveSkillPacks(manifest, role, ctx)` splits the packs granted to a role into `active` and `skipped` (unknown id, or `available()` says no). A pack granted to a DIFFERENT role is neither — it was never asked for. `src/skillPacks/launch.ts` turns the active ones into `{ servers, skillPacks }` for a launch, and the caller writes ONE ticket host event per skipped pack (`skill pack <id> skipped: <reason>`); a skipped pack never fails or blocks a run. A pack never runs inside a sandbox: with `mcpInLaunch` false (a sandbox or an off-host runner) every granted pack is skipped with `no MCP in this launch`, so no SKILL.md is materialized for a tool the agent cannot call.
+
+Interactive sessions reuse the launch-time servers file: `mcpServersConfig(connection, name, extra)` merges the pack servers AFTER the karst entry and REFUSES an extra named `karst`, `SessionManager.writeMcpConfig` writes them, and claude/codex/opencode/opencode2 read every entry (antigravity has no launch-time MCP config and materializes nothing). Each adapter's `MaterializeOpts.skillPacks` writes `<id>/SKILL.md` beside its `karst-test` skill as a GENERATED artifact (`@arch:AC-18`), rewritten every launch.
+
+Headless runs keep their strict isolation and add ONLY the role's pack servers: `RunHeadlessOpts.mcpServers` is translated by `AdapterSurfaces.mcpServersHeadless`. claude writes `{ mcpServers }` to a temp file of the run, passes `--mcp-config <file>` after `--strict-mcp-config` and allows each `mcp__<id>`; codex excludes a pack name from its `enabled=false` disables and appends the pack `--config` pairs (merged over the reset); opencode and opencode2 add the `mcp` section to `OPENCODE_CONFIG_CONTENT`; antigravity declares the surface `unsupported` because `agy mcp` is persistent and cross-session. With no `skillPacks` block the argv and every written file are byte-identical to before.
+
+covers: src/skillPacks/registry.ts#resolveSkillPacks
+END_DOC_BLOCK: [@arch:SKILLPACKS]
 
 ## [@arch:CHANNEL-MAP] The Channels tab is a read-only map of every agent channel
 

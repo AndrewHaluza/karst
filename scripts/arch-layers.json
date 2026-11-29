@@ -1,7 +1,7 @@
 {
   "entry": ["extension.ts", "extension", "setup", "commands", "init"],
   "view": ["ui"],
-  "agentic": ["agent", "agents", "hooks", "context", "planning", "approaches"],
+  "agentic": ["agent", "agents", "hooks", "context", "planning", "approaches", "skillPacks"],
   "exec": [
     "runtime",
     "cli",

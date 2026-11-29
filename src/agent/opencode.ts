@@ -46,6 +46,7 @@ import {
   renderWorkflowCommand,
 } from './workflowCommand.js';
 import { withStamp, writeGeneratedArtifact } from './generatedArtifact.js';
+import { writeSkillPackSkills } from './skillPackMaterialize.js';
 import { renderTestSkill } from './testSkill.js';
 import { opencodeMcpSection, readMcpServersConfig } from './mcpConfig.js';
 import { SUPPORTED, unsupported, type AdapterSurfaces } from './surfaces.js';
@@ -995,6 +996,7 @@ export class OpencodeAdapter implements AgentAdapter {
         'connections from the `mcp` section of opencode.json (opencode issue #20072); ' +
         'there is no per-run flag to drop operator-configured MCP servers',
     ),
+    mcpServersHeadless: SUPPORTED,
     toolActivity: unsupported(
       'opencode\'s plugin emits session.created/session.idle/permission.asked/session.status ' +
         'but no PostToolUse events; the running signal is session.status:busy/retry, ' +
@@ -1328,6 +1330,15 @@ export class OpencodeAdapter implements AgentAdapter {
       if (wrote && isNew) owned.add(testSkillDir);
     }
 
+    // Karst-owned skill packs (§ skill packs): SKILL.md text beside `karst-test`
+    // in the `.opencode/skills` folder the core discovers. opencode2 reuses this
+    // materializer, so it gets the same files for free.
+    if (opts.skillPacks?.length) {
+      for (const dir of writeSkillPackSkills(join(opts.sessionDir, '.opencode', 'skills'), opts.skillPacks)) {
+        owned.add(dir);
+      }
+    }
+
     let entryInvocations: Partial<Record<import('./workflowCommand.js').EntryBasename, string>> | undefined;
     if (opts.cliContextPrefix) {
       const commandEntries: {
@@ -1488,6 +1499,16 @@ export class OpencodeAdapter implements AgentAdapter {
                 : {},
             ),
           ),
+          // § skill packs: the role's karst-owned pack servers ride the same
+          // `OPENCODE_CONFIG_CONTENT` overlay an interactive launch uses, so the
+          // run registers ONLY them on top of the isolation (`--pure`).
+          ...(opts.mcpServers && Object.keys(opts.mcpServers).length > 0
+            ? {
+                OPENCODE_CONFIG_CONTENT: JSON.stringify({
+                  mcp: opencodeMcpSection({ ...opts.mcpServers }),
+                }),
+              }
+            : {}),
         },
         onOutput: consoleStream ? consoleStream.append : opts.onOutput,
       });

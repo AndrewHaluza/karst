@@ -398,6 +398,7 @@ export class Opencode2Adapter implements AgentAdapter {
       'opencode2 has no per-run MCP-isolation flag; the isolated XDG_CONFIG_HOME keeps '
         + 'the operator\'s config out but is not a per-server drop',
     ),
+    mcpServersHeadless: SUPPORTED,
     toolActivity: unsupported(
       'opencode2\'s event stream has no per-tool PostToolUse event; the bridge can post '
         + 'execution/permission/usage signals but tool activity per turn is unobservable',
@@ -685,6 +686,9 @@ export class Opencode2Adapter implements AgentAdapter {
           ...acct.env,
           OPENCODE_CONFIG_CONTENT: buildOpencode2ConfigContent({
             headless: true,
+            ...(opts.mcpServers && Object.keys(opts.mcpServers).length > 0
+              ? { mcp: opencodeMcpSection({ ...opts.mcpServers }) }
+              : {}),
             ...(isGatePolicy(opts.policy)
               ? {
                   gateCwd: opts.cwd,

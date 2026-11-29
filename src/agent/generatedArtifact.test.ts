@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   GENERATED_STAMP,
   withStamp,
+  withSkillStamp,
   isGeneratedArtifact,
   writeGeneratedArtifact,
 } from './generatedArtifact.js';
@@ -17,6 +18,22 @@ describe('withStamp', () => {
     const stamped = withStamp('# Title\n\nbody');
     expect(stamped.startsWith(GENERATED_STAMP)).toBe(true);
     expect(stamped).toContain('# Title\n\nbody');
+  });
+});
+
+describe('withSkillStamp', () => {
+  it('puts the marker after a leading YAML frontmatter block', () => {
+    const stamped = withSkillStamp('---\nname: x\n---\n# Body\n');
+    expect(stamped).toBe(`---\nname: x\n---\n${GENERATED_STAMP}\n# Body\n`);
+  });
+
+  it('prepends the marker to a body with no frontmatter', () => {
+    expect(withSkillStamp('# Body\n')).toBe(`${GENERATED_STAMP}\n# Body\n`);
+  });
+
+  it('leaves an already-stamped body unchanged', () => {
+    const body = `---\nname: x\n---\n${GENERATED_STAMP}\n# Body\n`;
+    expect(withSkillStamp(body)).toBe(body);
   });
 });
 

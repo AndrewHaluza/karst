@@ -57,6 +57,7 @@ import {
   type TesterGateRunner,
 } from '../uat/testerVerifier.js';
 import type { WarnFn } from '../review/findings.js';
+import { postMessage } from '../../store/ticketMessages.js';
 import { getDisabledGates, getGateSnapshot, getHostGates, getStageGateSnapshot } from '../../store/ticketGates.js';
 import { captureGateSnapshot, snapshotGitFor } from './gateSnapshot.js';
 import { withHostOverride } from '../gates/resourceKill.js';
@@ -1179,6 +1180,19 @@ export async function runUat(
           tokenBudget: opts.manifest?.uat?.tester?.tokenBudget,
           // Absent → 'pass': a skipped run is recorded and UAT passes on, as today.
           onSkip: testerOnSkip,
+          // § skill packs: the manifest's packs for the `uatTester` role. Absent
+          // → no servers, no prompt note, exactly the pre-pack run.
+          skillPacks: opts.manifest?.skillPacks,
+          // A skipped pack is ONE ticket host event — never a failed run.
+          onHostEvent: (body) => {
+            postMessage(store, {
+              projectId: ticket.projectId,
+              fromTicketId: null,
+              toTicketId: opts.ticketId,
+              kind: 'event',
+              body,
+            });
+          },
           // Opt-in probe-evidence check; absent → no check.
           requireEvidence: opts.manifest?.uat?.testerObservations?.requireEvidence,
           // Started harnesses (@arch:UAT-HARNESS): the Tester owes evidence for each.

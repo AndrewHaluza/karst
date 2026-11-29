@@ -5,7 +5,7 @@ import type { AgentAdapter, HookChannel } from '../agent/adapter.js';
 import { accountForLaunch, activeAccountLabel } from '../agent/accounts/registry.js';
 import { cleanupOwnedPaths } from '../agent/materializedCleanup.js';
 import { formatSandboxMode, launchSandbox } from '../agent/sandbox.js';
-import { mcpServersConfig, type McpConnection } from '../agent/mcpConfig.js';
+import { mcpServersConfig, type McpConnection, type McpServerEntry } from '../agent/mcpConfig.js';
 import type { ProcessAssignmentSnapshot } from '../agent/processAssignment.js';
 import {
   KARST_DB_ENV,
@@ -234,6 +234,13 @@ export interface OpenSessionOptions {
   debug?: (message: string) => void;
   /** The manifest's `agentSandbox` opt-in (AC-31). Absent → prompted. Host-internal. */
   sandbox?: boolean;
+  /**
+   * Karst-owned skill-pack servers (§ skill packs), merged into the launch-time
+   * MCP config AFTER the karst entry. Only set when the pack is active for this
+   * launch; a pack never replaces `karst` (`mcpServersConfig` refuses it).
+   * Host-internal: no webview message can reach it.
+   */
+  mcpExtraServers?: Readonly<Record<string, McpServerEntry>>;
   /** Receives the launch's effective sandbox mode line (`sandboxed …` / `prompted (<reason>)`). */
   onSandboxMode?: (line: string) => void;
   /**
@@ -669,7 +676,7 @@ export class SessionManager {
     const dir = join(hookChannel.configDir, 'mcp-config');
     const path = join(dir, `${options.ticketKey ?? String(ticketId)}.json`);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(path, JSON.stringify(mcpServersConfig(connection)));
+    writeFileSync(path, JSON.stringify(mcpServersConfig(connection, undefined, options.mcpExtraServers)));
     options.debug?.(`[agent] launch-time MCP config written to ${path}`);
     return path;
   }

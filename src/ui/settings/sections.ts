@@ -82,6 +82,7 @@ export const SECTION_FIELDS: Record<SettingsSection, readonly (keyof Manifest)[]
     'agents',
     'processes',
     'agentPresets',
+    'skillPacks',
     'activeAgentPreset',
     'defaultAgentPreset',
     'agentBackends',

@@ -1122,6 +1122,68 @@ describe('ClaudeAdapter.materializeApproach', () => {
     expect(testSkill).not.toContain('MCP tool');
   });
 
+  it('(h) writes an active skill pack SKILL.md beside karst-test and rewrites it next launch', () => {
+    const baseDir = makeDir();
+    const sessionDir = makeDir();
+    const write = (skillMd: string) =>
+      adapter.materializeApproach!({
+        baseDir,
+        sessionDir,
+        pkg: { id: 'rpi', label: 'RPI' },
+        cliTestPrefix: 'node "/ext/cli.js" test',
+        skillPacks: [{ id: 'karst-fake', skillMd }],
+      });
+
+    const first = write('---\nname: karst-fake\ndescription: Fake.\n---\nFirst body.\n');
+    const skillsDir = join(sessionDir, '.karst-plugin', 'karst', 'skills');
+    const skill = join(skillsDir, 'karst-fake', 'SKILL.md');
+    expect(existsSync(skill)).toBe(true);
+    expect(readFileSync(skill, 'utf8')).toContain('First body.');
+    expect(first.ownedPaths).toContain(join(skillsDir, 'karst-fake'));
+
+    write('Second body.\n');
+    expect(readFileSync(skill, 'utf8')).toContain('Second body.');
+    // Existing test-skill behaviour is untouched.
+    expect(existsSync(join(skillsDir, 'karst-test', 'SKILL.md'))).toBe(true);
+  });
+
+  it('(i) with no skillPacks the karst plugin holds only the files it wrote before', () => {
+    const baseDir = makeDir();
+    const sessionDir = makeDir();
+    adapter.materializeApproach!({
+      baseDir,
+      sessionDir,
+      pkg: { id: 'rpi', label: 'RPI' },
+      cliContextPrefix: 'node "/ext/cli.js" context',
+      cliTestPrefix: 'node "/ext/cli.js" test',
+    });
+    const skillsDir = join(sessionDir, '.karst-plugin', 'karst', 'skills');
+    expect(existsSync(join(skillsDir, 'karst-fake'))).toBe(false);
+    expect(existsSync(join(skillsDir, 'karst-test', 'SKILL.md'))).toBe(true);
+  });
+
+  it('(j) an absent or empty skillPacks option writes byte-identical files', () => {
+    const snapshot = (packs: { id: string; skillMd: string }[] | undefined) => {
+      const sessionDir = makeDir();
+      adapter.materializeApproach!({
+        baseDir: makeDir(),
+        sessionDir,
+        pkg: { id: 'rpi', label: 'RPI' },
+        cliContextPrefix: 'node "/ext/cli.js" context',
+        cliTestPrefix: 'node "/ext/cli.js" test',
+        ...(packs === undefined ? {} : { skillPacks: packs }),
+      });
+      const root = join(sessionDir, '.karst-plugin', 'karst');
+      return [
+        '.claude-plugin/plugin.json',
+        'commands/start-task.md',
+        'commands/resume.md',
+        'skills/karst-test/SKILL.md',
+      ].map((rel) => [rel, readFileSync(join(root, rel), 'utf8')]);
+    };
+    expect(snapshot(undefined)).toEqual(snapshot([]));
+  });
+
   it('(g) non-mcp launch: command files are byte-identical to the pre-MCP output', () => {
     const run = (mcp: boolean | undefined): string[] => {
       const baseDir = makeDir();

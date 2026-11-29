@@ -122,6 +122,15 @@ export interface AdapterSurfaces {
    */
   readonly mcpIsolationHeadless: SurfaceSupport;
   /**
+   * `RunHeadlessOpts.mcpServers` → the core's per-run MCP registration: the
+   * strict isolation of `mcpIsolationHeadless` PLUS only the karst-owned
+   * skill-pack servers granted to this role (§ skill packs). `unsupported`
+   * means the core has no per-run MCP flag (agy's `agy mcp` is persistent and
+   * cross-session), so a headless run on that core gets no pack servers and
+   * each granted pack is skipped with that reason.
+   */
+  readonly mcpServersHeadless: SurfaceSupport;
+  /**
    * PROMPT-15: `PostToolUse` events carry a `tool_name` that counts tool
    * activity per turn. `supported` means the hook channel delivers
    * `PostToolUse` with `tool_name`, enabling the marker-miss split

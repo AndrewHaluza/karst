@@ -36,7 +36,7 @@ import type { Store } from '../../store/db.js';
 import type { AgentAdapter } from '../../agent/adapter.js';
 import type { ProcessAssignmentSnapshot } from '../../agent/processAssignment.js';
 import type { HeadlessOutputChunk } from '../../agent/headlessSpawn.js';
-import type { Severity, AgentProvider } from '../../manifest/types.js';
+import type { Severity, AgentProvider, Manifest } from '../../manifest/types.js';
 import { GATE_LANE_HEADLESS_TIMEOUT_MS } from '../../agent/headlessSpawn.js';
 import { defaultGitRunner, type GitRunner } from '../../integrations/git.js';
 import { openProcessRun, finishProcessRun, setProcessRunPromptTelemetry } from '../../store/processRuns.js';
@@ -73,6 +73,9 @@ import {
 } from './testerEvidence.js';
 import { checkHarnessEvidence, harnessPromptLines, harnessReaskPrefix, type StartedHarness } from './harness.js';
 import type { UatTesterRequireEvidence } from '../../manifest/types.js';
+import type { McpServerEntry } from '../../agent/mcpConfig.js';
+import { resolveSkillPacks, type SkillPack } from '../../skillPacks/registry.js';
+import { skillPackSkipMessage } from '../../skillPacks/launch.js';
 import { structuredOutputFormOf, type StructuredOutputForm } from '../../agent/surfaces.js';
 import { COVERAGE_RULE_UAT, coverageAllOrFallback, isCoverageRecord, splitCoverage, stripCoverageLabel } from '../../model/coverageRecord.js';
 
@@ -339,6 +342,67 @@ export interface RunUatTesterOpts {
   reaskEvidence?: Readonly<Record<string, string>>;
   /** Internal: repo → the missing-harness-evidence detail to name in the one re-ask prefix. */
   reaskHarness?: Readonly<Record<string, string>>;
+  /**
+   * The manifest's `skillPacks` block (§ skill packs). Absent → no packs, and
+   * every argv/prompt is exactly as before. A pack granted to `uatTester` adds
+   * its MCP server to each headless call and its one-line note to the prompt;
+   * a skipped pack writes ONE ticket host event and never blocks the run.
+   */
+  skillPacks?: Manifest['skillPacks'];
+  /**
+   * Record ONE ticket host event for a skipped pack (`skill pack <id>
+   * skipped: <reason>`). Injected so the tester imports no store/writer of its
+   * own and a store refusal cannot fail a run. Absent → no events.
+   */
+  onHostEvent?: (body: string) => void;
+  /** Test seam; absent → the bundled registry (`BUNDLED_SKILL_PACKS`). */
+  skillPackRegistry?: readonly SkillPack[];
+}
+
+/** What the tester's skill packs resolve to for one run. */
+export interface TesterSkillPacks {
+  /** The pack servers to register on each headless call; empty → pass nothing. */
+  readonly servers: Record<string, McpServerEntry>;
+  /** The active packs' one-line prompt notes, in manifest order. */
+  readonly notes: readonly string[];
+  /** Granted packs that could not run, with the reason shown to the user. */
+  readonly skipped: readonly { readonly id: string; readonly reason: string }[];
+}
+
+/**
+ * Resolve the packs granted to `uatTester`: nothing granted → nothing at all,
+ * a granted pack on a core with no per-run MCP flag → every pack skipped with
+ * that core's reason, otherwise the registry's own active/skipped split.
+ */
+function resolveTesterSkillPacks(opts: RunUatTesterOpts): TesterSkillPacks {
+  const granted = Object.entries(opts.skillPacks ?? {}).filter(([, config]) =>
+    config.roles.includes('uatTester'),
+  );
+  if (granted.length === 0) return { servers: {}, notes: [], skipped: [] };
+  if (opts.adapter.surfaces?.mcpServersHeadless?.supported !== true) {
+    const core = opts.assignment.provider;
+    return {
+      servers: {},
+      notes: [],
+      skipped: granted.map(([id]) => ({
+        id,
+        reason: `core ${core} does not support MCP servers in headless runs`,
+      })),
+    };
+  }
+  const { active, skipped } = resolveSkillPacks(
+    { skillPacks: opts.skillPacks },
+    'uatTester',
+    { headless: true },
+    opts.skillPackRegistry,
+  );
+  const servers: Record<string, McpServerEntry> = {};
+  const notes: string[] = [];
+  for (const pack of active) {
+    servers[pack.id] = pack.server({ headless: true });
+    if (pack.promptNote.trim() !== '') notes.push(pack.promptNote);
+  }
+  return { servers, notes, skipped: [...skipped] };
 }
 
 function harnessesOf(opts: RunUatTesterOpts, repo: string): StartedHarness[] {
@@ -920,7 +984,20 @@ export async function runUatTester(
   opts: RunUatTesterOpts,
   deps: TesterDeps = {},
 ): Promise<TesterRunResult> {
-  const first = await runTesterOnce(store, opts, deps);
+  // Resolved once per RUN, before any (possible) re-ask: a skipped pack writes
+  // ONE host event, never one per attempt. The re-ask reuses the same servers
+  // and notes, so a pack is registered consistently across both calls.
+  const packs = resolveTesterSkillPacks(opts);
+  for (const skip of packs.skipped) {
+    try {
+      opts.onHostEvent?.(skillPackSkipMessage(skip.id, skip.reason));
+    } catch (error) {
+      opts.warn?.(
+        `[skillPacks] ticket ${opts.ticketId}: skip event for ${skip.id} not recorded: ${String(error)}`,
+      );
+    }
+  }
+  const first = await runTesterOnce(store, opts, deps, packs);
   const harnessMissed = Object.keys(first.harnessMissing).length > 0;
   if (first.result.kind !== 'skipped' || ((opts.onSkip ?? 'pass') === 'pass' && !harnessMissed)) return first.result;
   // A skipped run means EVERY target observed nothing, so every target is re-asked
@@ -936,6 +1013,7 @@ export async function runUatTester(
         reaskHarness: first.harnessMissing,
       },
       deps,
+      packs,
     )
   ).result;
 }
@@ -944,6 +1022,7 @@ async function runTesterOnce(
   store: Store,
   opts: RunUatTesterOpts,
   deps: TesterDeps,
+  packs: TesterSkillPacks,
 ): Promise<{
   result: TesterRunResult;
   skippedTitles: Record<string, string>;
@@ -953,7 +1032,7 @@ async function runTesterOnce(
   const skippedTitles: Record<string, string> = {};
   const evidenceMissing: Record<string, string> = {};
   const harnessMissing: Record<string, string> = {};
-  const result = await runTesterBody(store, opts, deps, skippedTitles, evidenceMissing, harnessMissing);
+  const result = await runTesterBody(store, opts, deps, packs, skippedTitles, evidenceMissing, harnessMissing);
   return { result, skippedTitles, evidenceMissing, harnessMissing };
 }
 
@@ -961,6 +1040,7 @@ async function runTesterBody(
   store: Store,
   opts: RunUatTesterOpts,
   deps: TesterDeps,
+  packs: TesterSkillPacks,
   skippedTitles: Record<string, string>,
   evidenceMissing: Record<string, string>,
   harnessMissing: Record<string, string>,
@@ -1144,6 +1224,10 @@ async function runTesterBody(
           ...(evidenceRule === undefined ? {} : { evidenceRule }),
         },
       );
+      // § skill packs: each active pack appends its one-line note, so a headless
+      // tester knows the pack's tools exist and how to reach them.
+      const packedPrompt =
+        packs.notes.length === 0 ? basePrompt : `${basePrompt}\n\n${packs.notes.join('\n')}`;
       const reaskTitle = opts.reaskTitles?.[target.repo];
       const reaskHarness = opts.reaskHarness?.[target.repo];
       const prefixes = [
@@ -1151,7 +1235,10 @@ async function runTesterBody(
         ...(reaskMissing === undefined ? [] : [evidenceReaskPrefix(reaskMissing, runId)]),
         ...(reaskHarness === undefined ? [] : [harnessReaskPrefix(reaskHarness)]),
       ];
-      const prompt = prefixes.length === 0 ? basePrompt : `${prefixes.join('\n\n')}\n\n${basePrompt}`;
+      const prompt =
+        prefixes.length === 0
+          ? packedPrompt
+          : `${prefixes.join('\n\n')}\n\n${packedPrompt}`;
       // Prompt 09: when the core declares native structured output support, ask
       // its CLI to ENFORCE the observation array shape (claude `--json-schema`,
       // codex `--output-schema`) instead of relying on the prose output rules
@@ -1180,6 +1267,7 @@ async function runTesterBody(
           signal,
           timeoutMs,
           policy: 'uat-tester',
+          ...(Object.keys(packs.servers).length > 0 ? { mcpServers: packs.servers } : {}),
           ...(opts.assignment.context === 'minimal' ? { minimalContext: 'skills-and-subagents' as const } : {}),
           gateScripts: gateScriptsOf(target.gates),
           onOutput: captureOutput,
