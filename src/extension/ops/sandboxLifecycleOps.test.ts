@@ -1457,8 +1457,27 @@ describe('forgetRemoteWorkspaceOp (D830 part B)', () => {
     expect(confirmRemote).toHaveBeenCalledWith('devbox', FAKE_REMOTE);
   });
 
-  it('a declared, confirmed, answering remote offers Sync first', async () => {
-    const { d, choose } = forgetHarness({ choice: undefined });
+  /** Two unreachable probes 30 s apart: the remote qualifies as not usable. */
+  async function qualify(probeMemory: ReturnType<typeof newForgetProbeMemory>): Promise<void> {
+    const answers: Answers = { '# karst-ssh-probe': { code: 255, transport: true } };
+    await forgetRemoteWorkspaceOp(forgetHarness({ answers, probeMemory, now: () => 1_000 }).d, forgetTarget);
+    await forgetRemoteWorkspaceOp(forgetHarness({ answers, probeMemory, now: () => 1_000 + FORGET_UNREACHABLE_MS, choice: undefined }).d, forgetTarget);
+  }
+
+  it('refuses a declared, confirmed remote that answers (the runner is usable), with no count call', async () => {
+    const { d, ssh, choose, notify, clearPlacement } = forgetHarness({ choice: FORGET_REMOTE });
+    await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
+    expect(choose).not.toHaveBeenCalled();
+    expect(clearPlacement).not.toHaveBeenCalled();
+    expect(notify.warn).toHaveBeenCalledWith(expect.stringContaining('answers'));
+    expect(JSON.stringify(ssh.calls)).not.toContain('karst-forget-count');
+    expect(JSON.stringify(ssh.calls)).toContain('karst-ssh-probe');
+  });
+
+  it('a qualified remote that answers again offers Sync first and the commit count', async () => {
+    const probeMemory = newForgetProbeMemory();
+    await qualify(probeMemory);
+    const { d, choose } = forgetHarness({ probeMemory, now: () => 2_000 + FORGET_UNREACHABLE_MS, choice: undefined });
     await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
     expect(choose).toHaveBeenCalledWith(expect.stringContaining('2 commits not on the host'), [SYNC_FIRST, FORGET_REMOTE, CANCEL]);
   });
@@ -1482,7 +1501,9 @@ describe('forgetRemoteWorkspaceOp (D830 part B)', () => {
       probeSandbox: async () => ({ state: 'present' as const }),
       sync: async () => ({ ok: false as const, reason: 'not a fast-forward of the host branch' }),
     } as unknown as SessionRunner;
-    const { d, choose, notify, clearPlacement } = forgetHarness({ choice: SYNC_FIRST, launchRunner });
+    const probeMemory = newForgetProbeMemory();
+    await qualify(probeMemory);
+    const { d, choose, notify, clearPlacement } = forgetHarness({ probeMemory, choice: SYNC_FIRST, launchRunner });
     await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
     expect(choose).toHaveBeenCalledTimes(1);
     expect(notify.warn).toHaveBeenCalledWith(expect.stringContaining('the sync failed'));
@@ -1490,7 +1511,9 @@ describe('forgetRemoteWorkspaceOp (D830 part B)', () => {
   });
 
   it('a dismissed modal changes nothing', async () => {
-    const { d, choose, clearPlacement, trustDir } = forgetHarness({ choice: undefined });
+    const probeMemory = newForgetProbeMemory();
+    await qualify(probeMemory);
+    const { d, choose, clearPlacement, trustDir } = forgetHarness({ probeMemory, choice: undefined });
     await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
     expect(choose).toHaveBeenCalled();
     expect(clearPlacement).not.toHaveBeenCalled();

@@ -507,16 +507,19 @@ export function confirmRemoteChoice(name: string): string {
 }
 
 /**
- * The in-memory probe history of the forget rule: one timestamp per ticket.
- * Held by the window wiring, never persisted: a reload starts the two-probe
- * count again, which only means the user waits one more 30 s window.
+ * The in-memory probe history of the forget rule: the last unreachable probe
+ * per ticket, and the tickets whose remote failed two probes at least
+ * `FORGET_UNREACHABLE_MS` apart (`qualified`). Held by the window wiring, never
+ * persisted: a reload starts the two-probe count again, which only means the
+ * user waits one more 30 s window.
  */
 export interface ForgetProbeMemory {
   readonly unreachableAt: Map<number, number>;
+  readonly qualified: Set<number>;
 }
 
 export function newForgetProbeMemory(): ForgetProbeMemory {
-  return { unreachableAt: new Map() };
+  return { unreachableAt: new Map(), qualified: new Set() };
 }
 
 /**
@@ -620,8 +623,13 @@ export async function forgetRemoteWorkspaceOp(deps: ForgetRemoteDeps, target: Sa
   const trusted = def !== undefined && trustDir !== undefined
     && isRemoteTrusted(readRemoteTrust(trustDir, deps.debug), remote, def);
 
-  /** The remote answered in this call (a declared, confirmed remote only). */
+  /**
+   * The remote answered in this call after it qualified as unreachable (a
+   * declared, confirmed remote only). A declared, confirmed remote that answers
+   * WITHOUT that history has a usable runner, so the forget is refused.
+   */
   let reached = false;
+  const memory = deps.forget.probeMemory;
   if (def !== undefined && trusted) {
     const runner = sshRunnerFor(deps.sshRunner, placement, {
       ticketId: target.ticketId, projectRoot: deps.projectRoot,
@@ -629,17 +637,22 @@ export async function forgetRemoteWorkspaceOp(deps: ForgetRemoteDeps, target: Sa
     });
     const probe = await probeOf(runner);
     if (probe.state === 'present') {
+      if (!memory.qualified.has(target.ticketId)) {
+        memory.unreachableAt.delete(target.ticketId);
+        deps.notify.warn(`The remote workspace of ${target.ticketLabel} stays: ssh remote ${remote} answers, so the workspace is usable. Karst offers "Forget remote workspace" only for a remote that is removed, not confirmed, or unreachable in two probes at least 30 s apart.`);
+        return false;
+      }
       reached = true;
-      deps.forget.probeMemory.unreachableAt.delete(target.ticketId);
     } else if (probe.state === 'absent') {
       deps.notify.warn(`${target.ticketLabel} has no remote workspace on '${remote}' to forget.`);
       return false;
     } else {
       // `unknown` is the unreachable case: it needs TWO failed probes 30 s apart.
       const now = (deps.forget.now ?? Date.now)();
-      const last = deps.forget.probeMemory.unreachableAt.get(target.ticketId);
-      deps.forget.probeMemory.unreachableAt.set(target.ticketId, now);
-      if (last === undefined || now - last < FORGET_UNREACHABLE_MS) {
+      const last = memory.unreachableAt.get(target.ticketId);
+      memory.unreachableAt.set(target.ticketId, now);
+      if (last !== undefined && now - last >= FORGET_UNREACHABLE_MS) memory.qualified.add(target.ticketId);
+      if (!memory.qualified.has(target.ticketId)) {
         deps.notify.warn(`ssh remote ${remote} did not answer. Karst offers "Forget remote workspace" after a second failed probe at least 30 s later, so a short drop is not mistaken for a dead remote.`);
         return false;
       }
@@ -693,6 +706,8 @@ export async function forgetRemoteWorkspaceOp(deps: ForgetRemoteDeps, target: Sa
       forgottenAt: new Date((deps.forget.now ?? Date.now)()).toISOString(),
     }, deps.debug);
   }
+  memory.unreachableAt.delete(target.ticketId);
+  memory.qualified.delete(target.ticketId);
   deps.notify.info(`Forgot the remote workspace of ${target.ticketLabel}. It now runs on ${deps.forget.effectiveBackend(target.ticketId)} on the next launch.`);
   return true;
 }
