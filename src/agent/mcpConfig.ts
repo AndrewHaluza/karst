@@ -128,7 +128,7 @@ const TOML_BARE_KEY = /^[A-Za-z0-9_-]+$/;
 /** A TOML basic string; `JSON.stringify` escapes the same characters TOML requires. */
 const tomlString = (value: string): string => JSON.stringify(value);
 
-const tomlKey = (key: string): string => (TOML_BARE_KEY.test(key) ? key : tomlString(key));
+export const tomlKey = (key: string): string => (TOML_BARE_KEY.test(key) ? key : tomlString(key));
 
 /**
  * codex's launch-time form of the same servers: one `--config key=value` pair

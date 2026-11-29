@@ -70,7 +70,12 @@ const headlessAdapters = [
 describe.each(headlessAdapters)('%s headless resume runs under the recorded account', (core, make, envVar) => {
   async function envOfRun(resume: string | undefined): Promise<Record<string, string | undefined>> {
     let seen: Record<string, string | undefined> = {};
-    const spawn = (async (_c: string, _a: string[], _cwd: string, opts?: { isolationEnv?: Record<string, string> }) => {
+    const spawn = (async (_c: string, args: string[], _cwd: string, opts?: { isolationEnv?: Record<string, string> }) => {
+      // codex discovers its configured MCP servers before the run; an empty
+      // list keeps that probe from warning in these account assertions.
+      if (args.at(-1) === '--json' && args.at(-2) === 'list') {
+        return { stdout: '[]', stderr: '', exitCode: 0, timedOut: false, aborted: false };
+      }
       seen = { ...(opts?.isolationEnv ?? {}) };
       return { stdout: '', stderr: '', exitCode: 0, timedOut: false, aborted: false };
     }) as never;

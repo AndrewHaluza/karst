@@ -43,7 +43,12 @@ async function run(adapter: AgentAdapter, stdout: string, opts: Partial<RunHeadl
     return { stdout, stderr: '', exitCode: 0 };
   };
   await adapter.runHeadless({ prompt: 'go', cwd: '/wt', ...opts });
-  return calls.filter((c) => c.args[0] !== 'session');
+  return calls.filter(
+    (c) =>
+      c.args[0] !== 'session' &&
+      // codex's `mcp list --json` discovery probe is not the run argv.
+      !(c.args.at(-1) === '--json' && c.args.at(-2) === 'list' && c.args.at(-3) === 'mcp'),
+  );
 }
 
 const tester = (): Partial<RunHeadlessOpts> => ({ policy: 'uat-tester', gateScripts: GATE_SCRIPTS });
