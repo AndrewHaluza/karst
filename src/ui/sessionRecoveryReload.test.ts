@@ -51,7 +51,7 @@ describe('recovery interrupted by another window reload', () => {
         sendText: () => {},
         dispose: () => {
           terminal.disposed = true;
-          terminal.disposeHandler?.();
+          terminal.disposeHandler?.({});
         },
         onDidClose: (handler) => {
           terminal.disposeHandler = handler;

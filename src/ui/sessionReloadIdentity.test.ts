@@ -62,7 +62,7 @@ function fakeTerminal(): FakeTerminal {
     },
     dispose: () => {
       terminal.disposed = true;
-      terminal.disposeHandler?.();
+      terminal.disposeHandler?.({});
     },
     onDidClose: (handler) => {
       terminal.disposeHandler = handler;

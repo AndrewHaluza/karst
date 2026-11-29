@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { KARST_LAUNCH_ENV, ticketIdFromTerminalEnv, type TerminalHost, type SessionTerminal, type SessionIdentity, type RestoredSession } from '../ui/session.js';
 import { forgetSessionTerminal, forgetSessionTerminalPid, identifyTerminal, pruneSessionTerminals, rememberSessionTerminal, type DurableSessionIdentityLookup, type SessionTerminalRecord, type TerminalIdentity } from '../ui/terminalIdentity.js';
 import { KARST_TERMINAL_ICON_ID } from '../ui/terminalNaming.js';
-import { observeTerminalClose } from '../ui/terminalObservation.js';
+import { observeSessionTerminalClose, observeTerminalClose } from '../ui/terminalObservation.js';
 import { type TransportTerminal, type TransportTerminalHost } from '../approaches/graph/transport/supervisedCliTransport.js';
 import { isGraphSessionEnv } from '../approaches/graph/transport/env.js';
 
@@ -196,7 +196,9 @@ export function wrapTerminal(terminal: vscode.Terminal): SessionTerminal {
     show: (preserveFocus) => terminal.show(preserveFocus),
     sendText: (text, addNewLine = true) => terminal.sendText(text, addNewLine),
     dispose: () => terminal.dispose(),
-    onDidClose: (handler) => observeTerminalClose(terminal, handler),
+    // D830: the session terminal also reports WHY it closed (an intended close
+    // stops a remote agent; a detach or a reload keeps it).
+    onDidClose: (handler) => observeSessionTerminalClose(terminal, handler),
   };
 }
 

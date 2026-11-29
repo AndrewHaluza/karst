@@ -8,7 +8,7 @@ import { upsertProject } from '../../store/projects.js';
 import { createPlanningSession, getPlanningSession, linkPlanningTicket, setPlanningSessionStatus } from '../../store/planningSessions.js';
 import { createTicketFlow } from '../../workflow/stages/create.js';
 import { repo } from '../../manifest/fixtures.js';
-import type { CreateTerminalOpts, SessionTerminal, TerminalHost } from '../../ui/session.js';
+import type { CreateTerminalOpts, SessionCloseInfo, SessionTerminal, TerminalHost } from '../../ui/session.js';
 import { KARST_TERMINAL_ICON_ID } from '../../ui/terminalNaming.js';
 import { hashInstructions } from '../../agent/instructions.js';
 import { createPlanningOps, PLANNER_KEEP_ACTION, PLANNER_RESTART_ACTION, planningSessionIdOf, type PlanningOpsDeps } from './planningOps.js';
@@ -20,7 +20,7 @@ interface Recorded {
   opts: CreateTerminalOpts;
   shown: number;
   disposed: boolean;
-  close?: (exitCode?: number) => void;
+  close?: (info: SessionCloseInfo) => void;
 }
 
 function fakeHost(): { host: TerminalHost; created: Recorded[] } {
@@ -34,7 +34,7 @@ function fakeHost(): { host: TerminalHost; created: Recorded[] } {
         sendText: () => undefined,
         dispose: () => {
           rec.disposed = true;
-          rec.close?.();
+          rec.close?.({});
         },
         onDidClose: (h) => void (rec.close = h),
       };
@@ -169,7 +169,7 @@ describe('planning ops', () => {
   it('relaunches on open after the terminal closed', async () => {
     const ops = createPlanningOps(deps);
     const s = (await ops.create('t'))!;
-    created[0]!.close?.(0);
+    created[0]!.close?.({ code: 0 });
     await ops.open(s.id);
     expect(created).toHaveLength(2);
   });
@@ -297,7 +297,7 @@ describe('planning ops', () => {
         confirmUnsafeCore: async (core) => { asked.push(core); return true; },
       });
       const s = (await ops.create('t'))!;
-      created[0]!.close?.(0);
+      created[0]!.close?.({ code: 0 });
       await ops.open(s.id);
       expect(asked).toEqual(['antigravity', 'antigravity']);
       expect(created).toHaveLength(2);
@@ -409,7 +409,7 @@ describe('planning ops', () => {
     const ops = createPlanningOps(deps);
     const s = (await ops.create('t'))!;
     changes = 0;
-    created[0]!.close?.(0);
+    created[0]!.close?.({ code: 0 });
     expect(changes).toBe(1);
     expect(ops.isLive(s.id)).toBe(false);
   });
@@ -425,7 +425,7 @@ describe('planning ops', () => {
     expect(debugs).toContain(`[planning] archived ${s.id}`);
     ops.unarchive(s.id);
     expect(debugs).toContain(`[planning] unarchived ${s.id} -> active`);
-    created[0]!.close?.(0);
+    created[0]!.close?.({ code: 0 });
     expect(debugs).toContain(`[planning] terminal for ${s.id} closed`);
   });
 
@@ -548,17 +548,17 @@ describe('planning ops', () => {
     const ops = createPlanningOps(deps);
     const s = (await ops.create('t'))!;
     const first = created[0]!;
-    first.close?.(0);
+    first.close?.({ code: 0 });
     await ops.open(s.id);
     expect(created).toHaveLength(2);
-    first.close?.(0);
+    first.close?.({ code: 0 });
     expect(ops.isLive(s.id)).toBe(true);
   });
 
   it('works when onChange is not provided at every reporting site', async () => {
     const ops = createPlanningOps({ ...deps, onChange: undefined });
     const s = (await ops.create('t'))!;
-    created[0]!.close?.(0);
+    created[0]!.close?.({ code: 0 });
     const terminal: SessionTerminal = {
       show: () => undefined,
       sendText: () => undefined,
@@ -687,7 +687,7 @@ describe('planning ops', () => {
         terminal: {
           show: () => void rec.shown++,
           sendText: () => undefined,
-          dispose: () => { rec.disposed = true; rec.close?.(); },
+          dispose: () => { rec.disposed = true; rec.close?.({}); },
           onDidClose: (h) => void (rec.close = h),
         },
       };
@@ -741,7 +741,7 @@ describe('planning ops', () => {
       const r = revived();
       ops.adopt([{ name: 'n', env: { KARST_PLANNING_SESSION: String(s.id) }, terminal: r.terminal }]);
       changes = 0;
-      r.rec.close?.(0);
+      r.rec.close?.({ code: 0 });
       expect(ops.isLive(s.id)).toBe(false);
       expect(changes).toBe(1);
     });
@@ -914,7 +914,7 @@ describe('planning ops: reopen offers a restart when the planner config moved on
   async function closedSession() {
     const h = ops();
     const session = (await h.ops.create('Auth'))!;
-    created[0]!.close?.();
+    created[0]!.close?.({});
     return { ...h, session };
   }
 
@@ -946,13 +946,13 @@ describe('planning ops: reopen offers a restart when the planner config moved on
     agent = { provider: 'antigravity', model: 'g' };
     answer = 'keep';
     await o.open(session.id);
-    created.at(-1)!.close?.();
+    created.at(-1)!.close?.({});
     await o.open(session.id);
     expect(offers).toHaveLength(1);
     expect(getPlanningSession(store, session.id)).toMatchObject({ core: 'claude', model: 'opus' });
     // The config changes again → asked again.
     agent = { provider: 'antigravity', model: 'h' };
-    created.at(-1)!.close?.();
+    created.at(-1)!.close?.({});
     await o.open(session.id);
     expect(offers).toHaveLength(2);
   });

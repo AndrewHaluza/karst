@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { repo } from '../../manifest/fixtures.js';
-import type { CreateTerminalOpts, SessionTerminal, TerminalHost } from '../../ui/session.js';
+import type { CreateTerminalOpts, SessionCloseInfo, SessionTerminal, TerminalHost } from '../../ui/session.js';
 import { KARST_TERMINAL_ICON_ID } from '../../ui/terminalNaming.js';
 import { hashInstructions } from '../../agent/instructions.js';
 import { FIRST_SETUP_KICKOFF, RERUN_SETUP_KICKOFF } from '../../setup/instructions.js';
@@ -14,7 +14,7 @@ import { trustKeyFor } from '../../agent/workspaceTrust.js';
 interface Recorded {
   opts: CreateTerminalOpts;
   shown: number;
-  close?: (exitCode?: number) => void;
+  close?: (info: SessionCloseInfo) => void;
 }
 
 function fakeHost(): { host: TerminalHost; created: Recorded[] } {
@@ -26,7 +26,7 @@ function fakeHost(): { host: TerminalHost; created: Recorded[] } {
       return {
         show: () => void rec.shown++,
         sendText: () => undefined,
-        dispose: () => rec.close?.(),
+        dispose: () => rec.close?.({}),
         onDidClose: (h) => void (rec.close = h),
       };
     },
@@ -242,7 +242,7 @@ describe('setup ops', () => {
   it('forgets a terminal when it closes', async () => {
     const ops = createSetupOps(deps);
     await ops.create();
-    created[0]!.close?.(0);
+    created[0]!.close?.({ code: 0 });
     expect(ops.isLive('abc123')).toBe(false);
   });
 
@@ -298,7 +298,7 @@ describe('setup ops', () => {
     const debugs: string[] = [];
     const ops = createSetupOps({ ...deps, debug: (m) => void debugs.push(m) });
     await ops.create();
-    created[0]!.close?.(0);
+    created[0]!.close?.({ code: 0 });
     expect(debugs).toContain('[setup] terminal for abc123 closed');
   });
 
@@ -330,7 +330,7 @@ describe('setup ops', () => {
     const first = created[0]!;
     await ops.create();
     expect(created).toHaveLength(2);
-    first.close?.(0);
+    first.close?.({ code: 0 });
     expect(ops.isLive('abc123')).toBe(true);
   });
 

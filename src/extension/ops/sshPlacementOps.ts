@@ -57,6 +57,9 @@ export function blockedSshRunner(reason: string): SessionRunner {
     ensureWritable: async () => refused(),
     ensureCloneReady: async () => refused(),
     stop: async () => thrown(),
+    // D830: an unconfirmed/unbuilt remote never gets a stop; the close hook
+    // keeps the pending record for the next launch.
+    stopRemoteSession: async () => 'untrusted' as const,
     dispose: refusedDispose,
     rebuild: refusedDispose,
     oomReport: async () => reason,

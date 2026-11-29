@@ -20,6 +20,42 @@ import type { DeliveryChannel } from '../workflow/messageDelivery.js';
 import { HOST_SESSION_RUNNER, type SessionRunner } from '../agent/sessionRunner.js';
 import { captureFilesFor, readLaunchFailure, wrapWithStderrCapture } from '../agent/launchCapture.js';
 import { ensureBridgeDir, sandboxHookChannel, type BridgePaths } from '../agent/bridge/bridgeDir.js';
+import { sshCloseStopsAgent } from '../agent/ssh/sshCloseStop.js';
+
+/**
+ * Why a session terminal closed (D830). `vscode.TerminalExitReason` names four
+ * of these; `replace` and `recovery` are karst's OWN disposals:
+ *
+ * - `user` / `extension`: an INTENDED close, so a remote agent is stopped.
+ * - `process` (any exit code, including 0 from a tmux detach), `shutdown`,
+ *   `replace`, `recovery`, `unknown`, or no `exitStatus` at all: keep the
+ *   remote agent. D555 reattach depends on the tmux session outliving a
+ *   dropped connection and a window reload.
+ */
+export type SessionCloseReason = 'user' | 'extension' | 'shutdown' | 'process' | 'unknown' | 'replace' | 'recovery';
+
+/** What the terminal adapter reports on close: the exit code when known, and why. */
+export interface SessionCloseInfo {
+  /** The child process's exit code (real: `Terminal.exitStatus?.code`). */
+  code?: number;
+  /** Absent when VS Code reported no `exitStatus` (a revived terminal). */
+  reason?: SessionCloseReason;
+}
+
+/**
+ * Map `vscode.TerminalExitReason` to the string this module passes around. A
+ * plain number table keeps `vscode` out of this vscode-free module: Unknown=0,
+ * Shutdown=1, Process=2, User=3, Extension=4.
+ */
+export function sessionCloseReasonOf(reason: number | undefined): SessionCloseReason {
+  switch (reason) {
+    case 1: return 'shutdown';
+    case 2: return 'process';
+    case 3: return 'user';
+    case 4: return 'extension';
+    default: return 'unknown';
+  }
+}
 
 /**
  * The subset of a `vscode.Terminal` the manager touches. Modeling it as an
@@ -42,12 +78,13 @@ export interface SessionTerminal {
   sendText(text: string, addNewLine?: boolean): void;
   dispose(): void;
   /**
-   * `exitCode` is the child process's exit code when known (real:
+   * `info.code` is the child process's exit code when known (real:
    * `Terminal.exitStatus?.code`) — undefined for a disposal karst itself
    * initiated. Lets a resume launch that dies before starting be told apart
-   * from an ordinary close.
+   * from an ordinary close. `info.reason` says why karst sees the close (D830):
+   * only `user`/`extension` stop a remote agent.
    */
-  onDidClose(handler: (exitCode?: number) => void): void;
+  onDidClose(handler: (info: SessionCloseInfo) => void): void;
 }
 
 /** Environment key that binds a restored terminal to its ticket. */
@@ -271,7 +308,7 @@ export interface FakeTerminal extends SessionTerminal {
   /** The `addNewLine` argument of every `sendText`, in order (default true). */
   sentNewLine: Array<boolean | undefined>;
   disposed: boolean;
-  disposeHandler?: (exitCode?: number) => void;
+  disposeHandler?: (info: SessionCloseInfo) => void;
 }
 
 /** Resolve the provider-neutral lifecycle channel for a session. */
@@ -386,6 +423,13 @@ export class SessionManager {
   private readonly terminals = new Map<number, TrackedSession>();
   private readonly cleanupByTerminal = new WeakMap<SessionTerminal, () => void>();
   /**
+   * Extra close observers per LIVE terminal INSTANCE (D830). A terminal holds
+   * at most one `cleanupOwned` (the materialized paths), so a second concern —
+   * stopping a remote agent — must not replace it: the list runs after the
+   * cleanup, each hook in its own try/catch.
+   */
+  private readonly closeHooksByTerminal = new WeakMap<SessionTerminal, Array<(info: SessionCloseInfo) => void>>();
+  /**
    * Handles of terminals karst disposed that may still appear in VS Code's
    * `window.terminals` list during the async cleanup gap, keyed by ticket id
    * to the exact disposed handle. Prevents `adoptRevivedSession` from
@@ -455,7 +499,43 @@ export class SessionManager {
     private readonly onLaunchFailed?: OnLaunchFailed,
     /** Where a session runs (Docker plan Increment 1); the host by default. */
     private readonly runner: SessionRunner = HOST_SESSION_RUNNER,
+    /**
+     * WARN sink (D830): a close hook that throws is logged here and never blocks
+     * the next hook. Host-internal; a test that does not inject one stays quiet.
+     */
+    private readonly warn: (message: string) => void = () => undefined,
   ) {}
+
+  /**
+   * Register one observer of the current terminal's close (D830). It runs after
+   * the materialized-path cleanup, with the close info, under the same
+   * "only the current terminal" rule; a throwing hook does not block the next.
+   * Returns false when the ticket has no live terminal (nothing to observe).
+   */
+  addCloseHook(ticketId: number, hook: (info: SessionCloseInfo) => void): boolean {
+    const tracked = this.terminals.get(ticketId);
+    if (!tracked) return false;
+    const hooks = this.closeHooksByTerminal.get(tracked.terminal);
+    if (hooks === undefined) this.closeHooksByTerminal.set(tracked.terminal, [hook]);
+    else hooks.push(hook);
+    return true;
+  }
+
+  /** Run this terminal's hooks once, in order; a failure is a WARN, never a stop. */
+  private runCloseHooks(terminal: SessionTerminal, info: SessionCloseInfo): void {
+    const hooks = this.closeHooksByTerminal.get(terminal);
+    if (hooks === undefined) return;
+    // Detach first: a hook that closes another terminal (or reopens this ticket)
+    // must not re-enter this list, and a second close of the same handle is a no-op.
+    this.closeHooksByTerminal.delete(terminal);
+    for (const hook of hooks) {
+      try {
+        hook(info);
+      } catch (err) {
+        this.warn(`[session] close hook failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
 
   private trackTerminal(
     ticketId: number,
@@ -477,7 +557,7 @@ export class SessionManager {
       ...(mcp ? { mcp: true } : {}),
       ...(submitDelayMs !== undefined ? { submitDelayMs } : {}),
     });
-    terminal.onDidClose((exitCode) => {
+    terminal.onDidClose((info) => {
       // The terminal is gone: drop its typed-nudge queue (and any line still
       // waiting its submit window) so nothing types into a dead handle. Keyed
       // to the handle, so a replacement session's queue is untouched.
@@ -500,6 +580,9 @@ export class SessionManager {
         // by its replacement.
         if (wasCurrent) cleanupOwned?.();
       } finally {
+        // After the cleanup (D830): the terminal is gone either way, so a
+        // remote agent gets its intended-close stop even when cleanup throws.
+        if (wasCurrent) this.runCloseHooks(terminal, info);
         if (wasCurrent) this.onDidCloseSession?.(ticketId);
         // After the close sweep, so a failure's state is not overwritten by it.
         if (wasCurrent) launchFailure?.();
@@ -508,7 +591,7 @@ export class SessionManager {
         // recover it. The callback may immediately open a fresh replacement;
         // running either close observer afterwards would then apply the old
         // launch's lifecycle to the new terminal.
-        if (wasCurrent && wasResume && exitCode !== undefined && exitCode !== 0) {
+        if (wasCurrent && wasResume && info.code !== undefined && info.code !== 0) {
           this.onResumeFailed?.(ticketId, options);
         }
       }
@@ -772,6 +855,25 @@ export class SessionManager {
       adapter.capabilities.submitDelayMs,
       launchFailure,
     );
+    // D830: an INTENDED close of an ssh session stops the remote agent. The
+    // runner decides the transport (a docker-mode remote runs no tmux call) and
+    // checks trust first (zero ssh for an unconfirmed remote). Fire and forget:
+    // the result is logged and a failure is recorded for the next launch.
+    const stopRemote = runner.stopRemoteSession?.bind(runner);
+    if (stopRemote !== undefined) {
+      this.addCloseHook(ticketId, (info) => {
+        if (!sshCloseStopsAgent(info)) {
+          if (info.reason === 'unknown') {
+            this.warn(`[ssh] ticket ${ticketId} closed for an unknown reason; the remote agent keeps running`);
+          }
+          return;
+        }
+        void stopRemote().then(
+          (result) => options.debug?.(`[ssh] ticket ${ticketId}: remote stop on close: ${result}`),
+          (err: unknown) => this.warn(`[ssh] ticket ${ticketId}: remote stop on close failed: ${err instanceof Error ? err.message : String(err)}`),
+        );
+      });
+    }
     if (options.reveal !== false) terminal.show();
   }
 
@@ -987,8 +1089,13 @@ export class SessionManager {
    * Dispose the current terminal and release the one-per-ticket guard
    * immediately. VS Code may report its close later; the identity check in the
    * close handler prevents that stale event from deleting a replacement.
+   *
+   * `opts.reason` says WHY karst disposes (D830): `replace` (a launch follows)
+   * and `recovery` (a failed restart; the remote session may still live) keep a
+   * remote agent, every other disposal is the default `extension` (an intended
+   * stop) and stops it.
    */
-  disposeSession(ticketId: number): void {
+  disposeSession(ticketId: number, opts?: { readonly reason?: 'replace' | 'recovery' }): void {
     const tracked = this.terminals.get(ticketId);
     if (!tracked) return;
     // Mark the ticket before removing it from the map so that a concurrent
@@ -998,12 +1105,16 @@ export class SessionManager {
     // Retire this terminal's nudge queue now: VS Code delivers the close event
     // asynchronously, and a pending line must never type into a disposed handle.
     this.dropNudgeQueue(tracked.terminal);
+    const info: SessionCloseInfo = { reason: opts?.reason ?? 'extension' };
     try {
       // Release this launch's assets while it still owns the ticket slot. A
       // retry can safely reuse the same paths as soon as this method returns.
       this.cleanupByTerminal.get(tracked.terminal)?.();
     } finally {
       this.terminals.delete(ticketId);
+      // Before `dispose()`: the close event it triggers is stale by then
+      // (`wasCurrent` is false), so the hooks would never run from there.
+      this.runCloseHooks(tracked.terminal, info);
       tracked.terminal.dispose();
     }
   }

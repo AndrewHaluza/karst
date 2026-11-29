@@ -15,6 +15,7 @@ import { createSshSessionRunner, interactiveScript, type SshRunnerOptions } from
 import { disposeTarget } from './sshDisposeGuard.js';
 import { gateScript } from './sshGateScript.js';
 import { fakeTunnels } from './fakeTunnels.js';
+import { addPendingStop, hasPendingStop, readSshPending } from './sshPending.js';
 
 const REMOTE: RemoteDef = { host: 'vm.example.com', user: 'karst', mode: 'direct', remoteDir: '/srv/karst' };
 const PREFIX = 'karst-0123abcd';
@@ -522,5 +523,105 @@ describe('transcripts and mirrors (D556 edit 5)', () => {
     await expect(runner(ssh, { trustDir: temp('karst-ssh-runner-untrusted-') })
       .prepareInteractive!(spec({ bridgeDir: hostBridgeWithMirrors() }))).rejects.toThrow(/not confirmed/);
     expect(mirrorScripts(ssh)).toEqual([]);
+  });
+});
+
+describe('stopRemoteSession (D830)', () => {
+  const tempDir = (prefix: string): string => mkdtempSync(join(tmpdir(), prefix));
+  const confirmedTrust = async (): Promise<string> => {
+    const dir = tempDir('karst-ssh-stop-trust-');
+    await recordRemoteTrust(dir, 'devbox', REMOTE);
+    return dir;
+  };
+  const ENTRY = { ticketId: 7, sandboxName: NAME };
+  const REMOTE_STOP = '# karst-ssh-remote-stop';
+  const stopScripts = (ssh: Ssh): string[] =>
+    ssh.calls.map((c) => scriptOf(c.args)).filter((s) => s.startsWith(REMOTE_STOP));
+
+  it('kills the exact tmux session in one bounded ssh call', async () => {
+    const ssh = fakeSshProcess();
+    const out = await runner(ssh, { trustDir: await confirmedTrust() }).stopRemoteSession!();
+    expect(out).toBe('stopped');
+    expect(stopScripts(ssh)).toHaveLength(1);
+    expect(stopScripts(ssh)[0]).toContain(`tmux kill-session -t '=${NAME}'`);
+    expect(ssh.calls[0]!.opts?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it.each([
+    ["can't find session: " + NAME],
+    ['no server running on /tmp/tmux-1000/default'],
+  ])('an already-gone session is success, no WARN, no pendingStop: %s', async (stderr) => {
+    const trustDir = await confirmedTrust();
+    const warnings: string[] = [];
+    const ssh = fakeSshProcess({ [REMOTE_STOP]: { code: 1, stderr } });
+    const out = await runner(ssh, { trustDir, warn: (m) => warnings.push(m) }).stopRemoteSession!();
+    expect(out).toBe('stopped');
+    expect(warnings).toEqual([]);
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(false);
+  });
+
+  it('another failure warns and records pendingStop', async () => {
+    const trustDir = await confirmedTrust();
+    const warnings: string[] = [];
+    const ssh = fakeSshProcess({ [REMOTE_STOP]: { code: 1, stderr: 'permission denied' } });
+    const out = await runner(ssh, { trustDir, warn: (m) => warnings.push(m) }).stopRemoteSession!();
+    expect(out).toBe('failed');
+    expect(warnings.join('\n')).toMatch(/still running/);
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(true);
+  });
+
+  it('a successful stop drops a recorded pendingStop', async () => {
+    const trustDir = await confirmedTrust();
+    await addPendingStop(trustDir, ENTRY);
+    const out = await runner(fakeSshProcess(), { trustDir }).stopRemoteSession!();
+    expect(out).toBe('stopped');
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(false);
+  });
+
+  it('an unconfirmed remote makes zero ssh calls and KEEPS pendingStop', async () => {
+    const trustDir = tempDir('karst-ssh-stop-untrusted-');
+    await addPendingStop(trustDir, ENTRY);
+    const warnings: string[] = [];
+    const ssh = fakeSshProcess();
+    const out = await runner(ssh, { trustDir, warn: (m) => warnings.push(m) }).stopRemoteSession!();
+    expect(out).toBe('untrusted');
+    expect(ssh.calls).toEqual([]);
+    expect(ssh.stdinCalls).toEqual([]);
+    expect(warnings.join('\n')).toMatch(/not confirmed/);
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(true);
+  });
+
+  it('refuses an invalid sandbox name with no ssh call', async () => {
+    const ssh = fakeSshProcess();
+    await expect(runner(ssh, { sandboxName: 'x;rm', trustDir: await confirmedTrust() }).stopRemoteSession!())
+      .rejects.toThrow(/invalid sandbox name/);
+    expect(ssh.calls).toEqual([]);
+  });
+
+  it('a launch replays a recorded pendingStop FIRST and then drops it', async () => {
+    const trustDir = await confirmedTrust();
+    await addPendingStop(trustDir, ENTRY);
+    const ssh = fakeSshProcess();
+    await runner(ssh, { trustDir }).prepareInteractive!(spec());
+    expect(stopScripts(ssh)).toHaveLength(1);
+    expect(scriptOf(ssh.calls[0]!.args)).toContain(REMOTE_STOP);
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(false);
+  });
+
+  it('a reattach replays it too (prepareInteractive runs for both)', async () => {
+    const trustDir = await confirmedTrust();
+    await addPendingStop(trustDir, ENTRY);
+    const ssh = fakeSshProcess();
+    await runner(ssh, { trustDir }).prepareInteractive!(spec({ reattach: true }));
+    expect(stopScripts(ssh)).toHaveLength(1);
+  });
+
+  it('an unconfirmed remote keeps the record and runs no stop on a launch', async () => {
+    const trustDir = tempDir('karst-ssh-stop-untrusted-');
+    await addPendingStop(trustDir, ENTRY);
+    const ssh = fakeSshProcess();
+    await runner(ssh, { trustDir }).prepareInteractive!(spec({ bridgeDir: undefined }));
+    expect(stopScripts(ssh)).toEqual([]);
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(true);
   });
 });

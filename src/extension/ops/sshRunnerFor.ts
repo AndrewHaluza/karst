@@ -119,8 +119,8 @@ export function sshRunnerFor(deps: SshRunnerDeps | undefined, placement: TicketP
   const ssh = deps.ssh ?? NODE_SSH_PROCESS;
   // Resolved once: every docker rebuild (`withRemoteDockerUser`) shares one registry.
   const tunnels = deps.tunnels ?? defaultSshTunnels(ssh, deps);
-  // `warn` goes only to the tunnel registry above: a runner given `tunnels` reads no `warn`.
-  const log = { ...(deps.info ? { info: deps.info } : {}), ...(deps.debug ? { debug: deps.debug } : {}) };
+  // The direct runner's INFO/WARN/DEBUG sinks: the WARN records a failed close stop (D830).
+  const log = { ...(deps.info ? { info: deps.info } : {}), ...(deps.warn ? { warn: deps.warn } : {}), ...(deps.debug ? { debug: deps.debug } : {}) };
   if (def.mode === 'docker') {
     // The remote image ships opencode v1 and v2 only (D822): no claude, no codex, no agy.
     if (!isSshDockerCore(core)) return blockedSshRunner(sshDockerCoreRefusal(core));
@@ -189,6 +189,8 @@ export function sshDockerKillContextFor(
 const REMOTE_OPS = [
   'sync', 'refresh', 'fetchClone', 'diff', 'shellCommand', 'stop', 'dispose', 'rebuild', 'hasSandbox', 'probeSandbox',
   'oomReport', 'ensureWritable', 'ensureCloneReady', 'prepareInteractive', 'runGate', 'linkTranscripts',
+  // D830: the intended-close stop of the remote agent.
+  'stopRemoteSession',
   // `mode: docker` remote ops (D822): a setup window, a port relay, a service env
   // file and the host-service allow all reach the remote daemon.
   'setupWindow', 'canHostServices', 'stopServices', 'publishPort', 'unpublishPort', 'listPorts', 'allowHostPorts',

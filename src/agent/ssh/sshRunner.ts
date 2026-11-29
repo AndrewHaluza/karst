@@ -9,6 +9,7 @@ import type {
   InteractiveLaunchSpec,
   PlacedInteractiveLaunch,
   RefreshOptions,
+  RemoteStopResult,
   SandboxProbe,
   SandboxTicketRef,
   SessionRunner,
@@ -33,6 +34,7 @@ import { mirrorBridgeMirrors } from './sshMirror.js';
 import type { SshControlResult } from './sshControlDir.js';
 import { SANDBOX_NAME_RE } from './sshNames.js';
 import { isRemoteTrusted, readRemoteTrust } from './remoteTrust.js';
+import { addPendingStop, dropPendingStop, hasPendingStop, readSshPending } from './sshPending.js';
 import { uploadBridgeScripts } from './sshBridge.js';
 import { SSH_BIN, sshArgv, type SshProcess, type SshResult } from './sshProcess.js';
 import { killRemoteGate, GATE_KILL_GRACE_SECONDS, sshRunGate, type SshGateContext } from './sshRunGate.js';
@@ -90,6 +92,10 @@ export interface SshRunnerOptions {
 
 /** `oomReport` is best effort and bounded. */
 export const SSH_OOM_TIMEOUT_MS = 8_000;
+/** D830: the intended-close stop of the remote agent is bounded in time. */
+export const REMOTE_STOP_TIMEOUT_MS = 10_000;
+/** tmux's own words for "there is no such session": the agent is already gone. */
+const TMUX_NO_SESSION = /can't find session|no server running/i;
 const TEXT_STDOUT_BYTES = 64 * 1024;
 /** `probeSandbox` exit code for "no clone"; every other failure is `unknown` (`@arch:AC-36`). */
 const PROBE_ABSENT_EXIT = 44;
@@ -218,6 +224,59 @@ export function createSshSessionRunner(opts: SshRunnerOptions): SessionRunner {
     await Promise.all([...registry.live(registryKey)].map((runId) => killRemoteGate(gateCtx, runId)));
   };
 
+  /**
+   * D830: stop the REMOTE agent on an INTENDED close. Trust first (D553): an
+   * unconfirmed remote gets ZERO ssh and keeps a `pendingStop` record, replayed
+   * before the next launch or reattach. One `tmux kill-session` (the name is the
+   * D555 sandbox name, checked), bounded 10 s. "can't find session" / "no server
+   * running" is SUCCESS: the agent is already gone. Any other failure warns and
+   * records `pendingStop`.
+   */
+  const stopRemoteSession = async (): Promise<RemoteStopResult> => {
+    const name = assertSessionName(opts.sandboxName);
+    const entry = { ticketId: opts.ticketId, sandboxName: opts.sandboxName };
+    const trust = opts.trustDir === undefined ? undefined : readRemoteTrust(opts.trustDir, opts.warn);
+    if (trust === undefined || !isRemoteTrusted(trust, opts.remoteName, opts.remote)) {
+      opts.warn?.(`ssh ${opts.remoteName}: not confirmed; the remote agent of ticket ${String(opts.ticketId)} was not stopped`);
+      if (opts.trustDir !== undefined) await addPendingStop(opts.trustDir, entry, opts.warn);
+      return 'untrusted';
+    }
+    let failure: string | undefined;
+    try {
+      const out = await opts.ssh.run(argv(`# karst-ssh-remote-stop\ntmux kill-session -t ${tmuxTarget(name)}`), {
+        maxStdoutBytes: TEXT_STDOUT_BYTES,
+        signal: AbortSignal.timeout(REMOTE_STOP_TIMEOUT_MS),
+      });
+      if (out.code === 0 || TMUX_NO_SESSION.test(out.stderr)) {
+        if (opts.trustDir !== undefined) await dropPendingStop(opts.trustDir, entry, opts.warn);
+        return 'stopped';
+      }
+      failure = shellQuoteFailure(opts.remoteName, 'tmux kill-session', out);
+    } catch (err) {
+      failure = err instanceof Error ? err.message : String(err);
+    }
+    opts.warn?.(`ssh ${opts.remoteName}: the remote agent of ticket ${String(opts.ticketId)} is still running (${failure}); it will be stopped before the next launch`);
+    if (opts.trustDir !== undefined) await addPendingStop(opts.trustDir, entry, opts.warn);
+    return 'failed';
+  };
+
+  /**
+   * D830: before a launch AND before a reattach (`prepareInteractive` runs for
+   * both), replay the stop a close could not run. Trust first: an unconfirmed
+   * remote runs no ssh here and keeps the record.
+   */
+  const replayPendingStop = async (): Promise<void> => {
+    const dir = opts.trustDir;
+    if (dir === undefined) return;
+    const pending = readSshPending(dir, opts.warn);
+    if (!hasPendingStop(pending, { ticketId: opts.ticketId, sandboxName: opts.sandboxName })) return;
+    const result = await stopRemoteSession().catch((err: unknown): RemoteStopResult => {
+      opts.warn?.(`ssh ${opts.remoteName}: replaying the pending stop failed: ${err instanceof Error ? err.message : String(err)}`);
+      return 'failed';
+    });
+    if (result === 'stopped') opts.debug?.(`[ssh ${opts.remoteName}] replayed the pending stop of ticket ${String(opts.ticketId)}`);
+  };
+
   const services = createSshServices({
     ssh: opts.ssh, remote: opts.remote, remoteName: opts.remoteName, controlDir: opts.controlDir,
     sandboxName: opts.sandboxName, ticketId: opts.ticketId, workspace: paths.workspace,
@@ -296,6 +355,9 @@ export function createSshSessionRunner(opts: SshRunnerOptions): SessionRunner {
     enforcesSandbox: false,
     autonomous: false,
     prepareInteractive: async (spec: InteractiveLaunchSpec): Promise<void> => {
+      // D830: a stop a close could not run goes FIRST, so the new agent never
+      // starts beside the old one (a launch and a reattach both land here).
+      await replayPendingStop();
       const env = remoteEnv(spec.env, {
         hostWorktreePath: spec.hostWorktreePath,
         remoteWorktreePath: paths.repo,
@@ -354,6 +416,7 @@ export function createSshSessionRunner(opts: SshRunnerOptions): SessionRunner {
     probeSandbox: probe,
     hasSandbox: async () => (await probe()).state === 'present',
     stop,
+    stopRemoteSession,
     dispose,
     shellCommand: async () => {
       const state = await probe();

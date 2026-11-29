@@ -1264,6 +1264,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         logError(`karst: could not record launch failure for ${launchId}`, error);
       }
     },
+    // No default runner (every launch resolves one); the WARN sink is for a
+    // close hook that throws (D830).
+    undefined,
+    (message) => logger.warn(message),
   );
 
   // The live manifest. Loaded on first read rather than assigned by whichever
@@ -1877,7 +1881,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           // ticket would be inert (explicit fields win) and misleading.
           agentPreset: '',
         }),
-        dispose: () => sessions.disposeSession(ticketId),
+        dispose: () => sessions.disposeSession(ticketId, { reason: 'replace' }),
         launch: async (options) => {
           await vscode.commands.executeCommand('karst.openSession', ticketId, options);
         },
@@ -4068,7 +4072,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         && (roundId === null || listRecoveryRounds(localStore, ticketId).some((r) => r.id === roundId && r.status === 'pending')),
       // @arch:V77: the brief is stored and the agent is pointed at it, never typed.
       deliverFix: () => fixDelivery.deliver(ticketId, roundId),
-      dispose: () => sessions.disposeSession(ticketId),
+      dispose: () => sessions.disposeSession(ticketId, { reason: 'replace' }),
       open: (replacement) => {
         void vscode.commands.executeCommand('karst.openSession', ticketId, {
           reveal: false,
@@ -4226,7 +4230,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ...makeGraphAccountSeams(accountsWiring?.ops), pickAccount: makeGraphAccountPicker(), activity: carriedPick.carryActivity });
   const graphFirstActivity = createGraphFirstActivityBinding({ db: () => graphCoordinatorStore?.db, transaction: <T>(fn: () => T): T => runImmediateTransaction(graphCoordinatorStore!.db, fn), now: () => new Date().toISOString(), awakeElapsedMs: defaultSleepLedger.awakeElapsedMs, transport: () => graphTransport, debug: (m) => logger.debug(m), logError });
   const interactiveUsageLimit = createInteractiveUsageLimitBinding({ store: localStore, pick: makeUsageLimitAgentModelPicker(() => modelCatalog), sessionProviderFor, // D160 AC-42
-    switchSession: (id, sel) => switchAgentSession(id, sel.provider, sel.model, null), disposeSession: (id) => sessions.disposeSession(id), refresh: (id) => { provider.refresh(); dashboard.pushState(id); } });
+    switchSession: (id, sel) => switchAgentSession(id, sel.provider, sel.model, null), disposeSession: (id) => sessions.disposeSession(id, { reason: 'replace' }), refresh: (id) => { provider.refresh(); dashboard.pushState(id); } });
   endpoint = await startHookEndpoint(
     localStore,
     rememberedPort,

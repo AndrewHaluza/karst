@@ -145,6 +145,16 @@ export type SetupWindow =
     }
   | { readonly ok: false; readonly reason: string };
 
+/**
+ * The result of an intended-close stop of a REMOTE agent (D830):
+ * - `stopped`: the tmux session is gone (or already was: "can't find session").
+ * - `failed`: the stop could not be proven; it is recorded and replayed before
+ *   the next launch or reattach.
+ * - `untrusted`: the remote is not confirmed (D553); zero ssh ran and the
+ *   record is kept.
+ */
+export type RemoteStopResult = 'stopped' | 'failed' | 'untrusted';
+
 export interface SessionRunner {
   readonly kind: 'host' | 'sbx' | 'docker' | 'ssh';
   /**
@@ -177,6 +187,13 @@ export interface SessionRunner {
   shellCommand?(ticket: SandboxTicketRef): Promise<ShellCommandResult>;
   /** Sandbox runners only: stop the sandbox, keeping it for the next open (arch:AC-32 lifecycle). */
   stop?(): Promise<void>;
+  /**
+   * `mode: direct` ssh only (D830): stop the REMOTE agent on an INTENDED
+   * terminal close. Trust first (zero ssh for an unconfirmed remote); a failure
+   * is recorded and replayed before the next launch or reattach. A docker-mode
+   * remote omits it: there is no tmux session to kill.
+   */
+  stopRemoteSession?(): Promise<RemoteStopResult>;
   /** Sandbox runners only: remove the sandbox and everything it left on the host. */
   dispose?(ticket: SandboxTicketRef): Promise<DisposeResult>;
   /**

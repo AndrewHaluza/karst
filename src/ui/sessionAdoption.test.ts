@@ -2,6 +2,7 @@ import { DefaultedSessionManager } from './testing/launchDefaults.js';
 import { describe, expect, it } from 'vitest';
 import {
   type RestoredSession,
+  type SessionCloseInfo,
   type SessionTerminal,
   type TerminalHost,
 } from './session.js';
@@ -15,7 +16,7 @@ import type { AgentAdapter } from '../agent/adapter.js';
 interface RecordedTerminal extends SessionTerminal {
   shown: number;
   disposed: boolean;
-  closeHandler?: (exitCode?: number) => void;
+  closeHandler?: (info: SessionCloseInfo) => void;
 }
 
 function recordedTerminal(): RecordedTerminal {
@@ -28,7 +29,7 @@ function recordedTerminal(): RecordedTerminal {
     sendText: () => {},
     dispose: () => {
       terminal.disposed = true;
-      terminal.closeHandler?.();
+      terminal.closeHandler?.({});
     },
     onDidClose: (handler) => {
       terminal.closeHandler = handler;

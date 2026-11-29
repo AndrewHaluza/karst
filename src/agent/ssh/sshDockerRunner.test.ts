@@ -112,6 +112,10 @@ describe('sshDockerMountRoot', () => {
 });
 
 describe('createSshDockerSessionRunner: identity', () => {
+  it('has no stopRemoteSession: docker mode has no tmux session to kill (D830)', () => {
+    expect(makeRunner().stopRemoteSession).toBeUndefined();
+  });
+
   it.each([
     ['opencode', NAMES],
     ['opencode2', NAMES2],

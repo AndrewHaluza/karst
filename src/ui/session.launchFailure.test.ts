@@ -7,7 +7,7 @@ import { captureFilesFor } from '../agent/launchCapture.js';
 import { HOST_SESSION_RUNNER, type SessionRunner } from '../agent/sessionRunner.js';
 import { bridgePaths } from '../agent/bridge/bridgeDir.js';
 import { DefaultedSessionManager } from './testing/launchDefaults.js';
-import type { CreateTerminalOpts, SessionTerminal, TerminalHost } from './session.js';
+import type { CreateTerminalOpts, SessionCloseInfo, SessionTerminal, TerminalHost } from './session.js';
 
 const adapter: AgentAdapter = {
   buildInteractiveCommand: () => ({ command: 'claude', args: [], env: {} }),
@@ -37,9 +37,9 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function harness(): { host: TerminalHost; created: CreateTerminalOpts[]; close: (code?: number) => void } {
+function harness(): { host: TerminalHost; created: CreateTerminalOpts[]; close: (info: SessionCloseInfo) => void } {
   const created: CreateTerminalOpts[] = [];
-  let onClose: (code?: number) => void = () => undefined;
+  let onClose: (info: SessionCloseInfo) => void = () => undefined;
   const terminal: SessionTerminal = {
     show: () => undefined,
     sendText: () => undefined,
@@ -47,7 +47,7 @@ function harness(): { host: TerminalHost; created: CreateTerminalOpts[]; close: 
     onDidClose: (h) => (onClose = h),
   };
   const host = { createTerminal: (o: CreateTerminalOpts) => (created.push(o), terminal), restoredSessions: () => [] } as unknown as TerminalHost;
-  return { host, created, close: (code) => onClose(code) };
+  return { host, created, close: (info) => onClose(info) };
 }
 
 const channelFor = () => ({ endpointUrl: 'http://127.0.0.1:1/h', configDir: '/r', launchId: '123e4567-e89b-42d3-a456-426614174000' });
@@ -87,7 +87,7 @@ describe('sandbox launch failure capture (arch:AC-32)', () => {
     const files = captureFilesFor(dir, 7);
     writeFileSync(files.stderr, '--clone is not supported when run from a Git worktree');
     writeFileSync(files.fast, '1\n');
-    h.close(1);
+    h.close({ code: 1 });
     expect(seen).toEqual([{ runner: 'sbx', exitCode: 1, tail: '--clone is not supported when run from a Git worktree' }]);
     expect(existsSync(files.stderr)).toBe(false);
   });
@@ -96,7 +96,7 @@ describe('sandbox launch failure capture (arch:AC-32)', () => {
     const seen: unknown[] = [];
     const h = await open(sandboxRunner('docker'), (i) => seen.push(i));
     writeFileSync(captureFilesFor(dir, 7).stderr, 'some warning');
-    h.close(0);
+    h.close({ code: 0 });
     expect(seen).toEqual([]);
   });
 
@@ -106,7 +106,7 @@ describe('sandbox launch failure capture (arch:AC-32)', () => {
     const seen: unknown[] = [];
     const h = await open(sandboxRunner('sbx'), (i) => seen.push(i));
     expect(existsSync(files.fast)).toBe(false);
-    h.close(0);
+    h.close({ code: 0 });
     expect(seen).toEqual([]);
   });
 
@@ -115,7 +115,7 @@ describe('sandbox launch failure capture (arch:AC-32)', () => {
       throw new Error('boom');
     });
     writeFileSync(captureFilesFor(dir, 7).fast, '1\n');
-    expect(() => h.close(1)).not.toThrow();
+    expect(() => h.close({ code: 1 })).not.toThrow();
   });
 
   it('leaves a host launch untouched', async () => {
