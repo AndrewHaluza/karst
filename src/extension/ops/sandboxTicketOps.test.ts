@@ -328,6 +328,15 @@ describe('scheduleSandboxReattach / withSandboxSpin / createTicketSandboxBinding
     expect(none.reattach(7)).toBe(false);
   });
 
+  it('bindings: remoteStopOf gives the stop of a recorded ssh placement only (D830)', async () => {
+    const { createTicketSandboxBindings } = await import('./sandboxTicketOps.js');
+    const store = openStore(':memory:');
+    const placed = createTicketSandboxBindings({ ...deps({ placementOf: () => fakeSshPlacement(7) }), store, manifest: () => undefined, onError: vi.fn(), bridgeRoot: () => undefined });
+    expect(await placed.remoteStopOf(7)!()).toBe('untrusted');
+    const host = createTicketSandboxBindings({ ...deps({ placementOf: () => null }), store, manifest: () => undefined, onError: vi.fn(), bridgeRoot: () => undefined });
+    expect(host.remoteStopOf(7)).toBeUndefined();
+  });
+
   it('bindings: warn is notify.warn deduped by message, absent without notify', async () => {
     const { createTicketSandboxBindings } = await import('./sandboxTicketOps.js');
     const store = openStore(':memory:');
