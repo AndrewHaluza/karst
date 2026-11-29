@@ -1613,6 +1613,17 @@ describe('forgetRemoteWorkspaceOp (D830 part B)', () => {
     expect(choose).not.toHaveBeenCalled();
   });
 
+  it('a fast retry never moves the anchor: probes at 1 s, 20 s and 31.5 s qualify at the third', async () => {
+    const probeMemory = newForgetProbeMemory();
+    for (const at of [1_000, 20_000]) {
+      await expect(forgetRemoteWorkspaceOp(forgetHarness({ answers: UNREACHABLE, probeMemory, now: () => at, choice: FORGET_REMOTE }).d, forgetTarget)).resolves.toBe(false);
+    }
+    expect(probeMemory.unreachableAt.get(7)).toBe(1_000);
+    const third = forgetHarness({ answers: UNREACHABLE, probeMemory, now: () => 31_500, choice: FORGET_REMOTE });
+    await expect(forgetRemoteWorkspaceOp(third.d, forgetTarget)).resolves.toBe(true);
+    expect(probeMemory.qualified.has(7)).toBe(false);
+  });
+
   it('an answering probe clears an earlier unreachable probe, so the 30 s window starts again', async () => {
     const probeMemory = newForgetProbeMemory();
     await forgetRemoteWorkspaceOp(forgetHarness({ answers: UNREACHABLE, probeMemory, now: () => 1_000 }).d, forgetTarget);
@@ -1621,7 +1632,7 @@ describe('forgetRemoteWorkspaceOp (D830 part B)', () => {
     expect(probeMemory.unreachableAt.has(7)).toBe(false);
     const later = forgetHarness({ answers: UNREACHABLE, probeMemory, now: () => 1_000 + FORGET_UNREACHABLE_MS, choice: FORGET_REMOTE });
     await expect(forgetRemoteWorkspaceOp(later.d, forgetTarget)).resolves.toBe(false);
-    expect(later.notify.warn).toHaveBeenCalledWith('ssh remote devbox did not answer. Karst offers "Forget remote workspace" after a second failed probe at least 30 s later, so a short drop is not mistaken for a dead remote.');
+    expect(later.notify.warn).toHaveBeenCalledWith('ssh remote devbox did not answer. Karst offers "Forget remote workspace" after a failed probe at least 30 s after the first one, so a short drop is not mistaken for a dead remote.');
     expect(probeMemory.qualified.has(7)).toBe(false);
   });
 

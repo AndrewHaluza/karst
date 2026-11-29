@@ -507,7 +507,7 @@ export function confirmRemoteChoice(name: string): string {
 }
 
 /**
- * The in-memory probe history of the forget rule: the last unreachable probe
+ * The in-memory probe history of the forget rule: the first unreachable probe
  * per ticket, and the tickets whose remote failed two probes at least
  * `FORGET_UNREACHABLE_MS` apart (`qualified`). Held by the window wiring, never
  * persisted: a reload starts the two-probe count again, which only means the
@@ -525,15 +525,16 @@ export function newForgetProbeMemory(): ForgetProbeMemory {
 /**
  * The ONE probe rule of "Forget remote workspace" (D830 step 5), shared by the
  * palette op and the dashboard reader. `unknown` (unreachable) qualifies the
- * ticket once two such probes are at least `FORGET_UNREACHABLE_MS` apart (a first
- * one has no earlier probe, so its gap is 0). `present` before that restarts the
- * count; `absent` changes nothing. Returns whether the ticket is qualified.
+ * ticket once an unreachable probe comes at least `FORGET_UNREACHABLE_MS` after
+ * the FIRST unreachable probe of the run. A later unreachable probe never moves
+ * that anchor, so a fast retry still qualifies. `present` before that restarts
+ * the run; `absent` changes nothing. Returns whether the ticket is qualified.
  */
 export function recordForgetProbe(memory: ForgetProbeMemory, ticketId: number, state: SandboxProbe['state'], now: number): boolean {
   if (state === 'unknown') {
-    const last = memory.unreachableAt.get(ticketId) ?? now;
-    memory.unreachableAt.set(ticketId, now);
-    if (now - last >= FORGET_UNREACHABLE_MS) memory.qualified.add(ticketId);
+    const first = memory.unreachableAt.get(ticketId);
+    if (first === undefined) memory.unreachableAt.set(ticketId, now);
+    else if (now - first >= FORGET_UNREACHABLE_MS) memory.qualified.add(ticketId);
   } else if (state === 'present' && !memory.qualified.has(ticketId)) {
     memory.unreachableAt.delete(ticketId);
   }
@@ -672,7 +673,7 @@ export async function forgetRemoteWorkspaceOp(deps: ForgetRemoteDeps, target: Sa
     } else {
       // `unknown` is the unreachable case: it needs TWO failed probes 30 s apart.
       if (!qualified) {
-        deps.notify.warn(`ssh remote ${remote} did not answer. Karst offers "Forget remote workspace" after a second failed probe at least 30 s later, so a short drop is not mistaken for a dead remote.`);
+        deps.notify.warn(`ssh remote ${remote} did not answer. Karst offers "Forget remote workspace" after a failed probe at least 30 s after the first one, so a short drop is not mistaken for a dead remote.`);
         return false;
       }
     }

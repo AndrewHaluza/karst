@@ -25,11 +25,18 @@ function harness(answers: Record<string, FakeSshAnswer>, over: Partial<ForgetAva
 }
 
 describe('recordForgetProbe (D830 step 5)', () => {
-  it('qualifies two unknown probes at least 30 s apart, and only then', () => {
+  it('qualifies an unknown probe at least 30 s after the first one, and only then', () => {
     const m = newForgetProbeMemory();
     expect(recordForgetProbe(m, 7, 'unknown', 1_000)).toBe(false);
     expect(recordForgetProbe(m, 7, 'unknown', 1_000 + FORGET_UNREACHABLE_MS - 1)).toBe(false);
-    expect(recordForgetProbe(m, 7, 'unknown', 1_000 + 2 * FORGET_UNREACHABLE_MS - 1)).toBe(true);
+    // The retry did not move the anchor.
+    expect(m.unreachableAt.get(7)).toBe(1_000);
+    expect(recordForgetProbe(m, 7, 'unknown', 1_000 + FORGET_UNREACHABLE_MS)).toBe(true);
+  });
+
+  it('fast retries qualify: probes every 20 s qualify at the third (40 s after the first)', () => {
+    const m = newForgetProbeMemory();
+    expect([0, 20_000, 40_000].map((t) => recordForgetProbe(m, 7, 'unknown', t))).toEqual([false, false, true]);
   });
 
   it('a present probe before qualifying restarts the count; absent changes nothing', () => {
@@ -47,7 +54,7 @@ describe('recordForgetProbe (D830 step 5)', () => {
     recordForgetProbe(m, 7, 'unknown', 0);
     recordForgetProbe(m, 7, 'unknown', FORGET_UNREACHABLE_MS);
     expect(recordForgetProbe(m, 7, 'present', FORGET_UNREACHABLE_MS + 1)).toBe(true);
-    expect(m.unreachableAt.get(7)).toBe(FORGET_UNREACHABLE_MS);
+    expect(m.unreachableAt.get(7)).toBe(0);
   });
 });
 
