@@ -505,7 +505,7 @@ describe('extension activation', () => {
     expect(source).toContain(
       "if (!options.providerReady && !(await guardCapability('sessions', ticketId))) return startGuards.failedLaunch(",
     );
-    expect(source).toContain('sessions.disposeSession(ticketId)');
+    expect(source).toContain("sessions.disposeSession(ticketId, { reason: 'replace' })");
     expect(source).toContain("vscode.commands.executeCommand('karst.openSession', ticketId, options)");
     expect(source).toContain("logError('agent session switch failed', error)");
     expect(source).toContain(
@@ -618,7 +618,7 @@ describe('extension activation', () => {
 
     expect(source).toContain('configured Fix process disabled');
     expect(source).toMatch(/if \(process === null\) \{\s*logger\.info\s*\(/);
-    expect(source).toContain('sessions.disposeSession(ticketId)');
+    expect(source).toContain("sessions.disposeSession(ticketId, { reason: 'replace' })");
     expect(source).toContain('assignment: process.assignment');
     // The override resolves the launch adapter from the assignment's provider —
     // the ticket/manifest precedence is bypassed, never consulted.
@@ -650,7 +650,7 @@ describe('extension activation', () => {
     expect(fix).toContain(
       "guardProviderCapability('sessions', process.assignment.provider)",
     );
-    expect(fix).toContain('dispose: () => sessions.disposeSession(ticketId)');
+    expect(fix).toContain("dispose: () => sessions.disposeSession(ticketId, { reason: 'replace' })");
     expect(fix).toContain('providerReady: true');
   });
 
