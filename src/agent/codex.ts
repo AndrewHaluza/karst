@@ -47,6 +47,7 @@ import {
   slugCommandName,
 } from './workflowCommand.js';
 import { withStamp, writeGeneratedArtifact } from './generatedArtifact.js';
+import { writeSkillPackSkills } from './skillPackMaterialize.js';
 import { renderTestSkill } from './testSkill.js';
 import { headlessFailureError } from './cliFailure.js';
 import { renderConsoleStream } from './consoleFormat.js';
@@ -740,6 +741,14 @@ export class CodexAdapter implements AgentAdapter {
         renderTestSkill(opts.cliTestPrefix),
       );
       if (wrote && isNew) owned.add(testSkillDir);
+    }
+
+    // Karst-owned skill packs (§ skill packs): SKILL.md text beside `karst-test`
+    // in the same `.agents/skills` folder the core discovers.
+    if (opts.skillPacks?.length) {
+      for (const dir of writeSkillPackSkills(join(opts.sessionDir, '.agents', 'skills'), opts.skillPacks)) {
+        owned.add(dir);
+      }
     }
 
     let entryInvocations: Partial<Record<import('./workflowCommand.js').EntryBasename, string>> | undefined;

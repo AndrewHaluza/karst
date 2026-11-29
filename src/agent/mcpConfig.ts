@@ -62,12 +62,27 @@ export function karstMcpServerEntry(
   return { command: 'node', args, ...(Object.keys(env).length > 0 ? { env } : {}) };
 }
 
-/** The standard `{ mcpServers: { karst: … } }` config claude/cursor/generic read. */
+/**
+ * The standard `{ mcpServers: { karst: … } }` config claude/cursor/generic read.
+ * `extra` carries karst-OWNED pack servers (§ skill packs) after the karst
+ * entry. A pack can never replace the karst server: an `extra` key equal to the
+ * karst name is refused, not merged.
+ */
 export function mcpServersConfig(
   connection: McpConnection,
   name: string = KARST_MCP_NAME,
+  extra?: Readonly<Record<string, McpServerEntry>>,
 ): { mcpServers: Record<string, McpServerEntry> } {
-  return { mcpServers: { [name]: karstMcpServerEntry(connection, name) } };
+  const mcpServers: Record<string, McpServerEntry> = { [name]: karstMcpServerEntry(connection, name) };
+  for (const [extraName, entry] of Object.entries(extra ?? {})) {
+    if (extraName === name || extraName === KARST_MCP_NAME) {
+      throw new Error(
+        `mcpServersConfig: extra server "${extraName}" would replace the karst server — a pack id must be karst-<slug>`,
+      );
+    }
+    mcpServers[extraName] = entry;
+  }
+  return { mcpServers };
 }
 
 /** One `mcp`-section server (opencode/opencode2 shape). */

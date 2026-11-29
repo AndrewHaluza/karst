@@ -428,6 +428,13 @@ export interface MaterializeOpts {
    */
   cliTestPrefix?: string;
   /**
+   * Active karst-owned skill packs for this role (§ skill packs): each one's
+   * rendered SKILL.md is written beside the generated `karst-test` skill. Only
+   * an ACTIVE pack is passed; a skipped pack is a host event, never a file.
+   * Absent → no pack file, and every materialized file is byte-identical.
+   */
+  skillPacks?: { id: string; skillMd: string }[];
+  /**
    * Shell command prefix for `karst fix-brief` (the ticket key is appended by
    * the generated command). Absent → the `fix` command is not materialized.
    */

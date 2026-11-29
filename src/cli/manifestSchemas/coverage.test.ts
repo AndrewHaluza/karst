@@ -35,6 +35,7 @@ import type {
   ReviewStallDetection,
   ServiceDef,
   ShipDef,
+  SkillPackConfig,
   SubtaskLimits,
   TicketingConfig,
   UatAuthBootstrap,
@@ -65,6 +66,7 @@ const MANIFEST: Keys<Manifest> = {
   agents: true, worktreePathDisplay: true, ticketLabelTemplate: true, terminalNameTemplate: true,
   conventions: true, ticketing: true, agentProvider: true, defaultModel: true, resilience: true,
   defaultEffort: true, agentPresets: true, activeAgentPreset: true, defaultAgentPreset: true,
+  skillPacks: true,
   archiveDoneAfterDays: true, archivePlanningAfterDays: true, artifacts: true, subtasks: true,
   debug: true, agentSandbox: true, agentBackends: true, remotes: true, sandboxMemory: true, sandboxLimits: true,
   autopilot: true, closeDoneTerminalsWithTicket: true, diffsInSourceControl: true,
@@ -151,6 +153,7 @@ const QUOTA: Keys<QuotaConfig> = { warnThresholdPct: true, claudeGlobalStatuslin
 const ANALYSIS: Keys<AnalysisConfig> = { codePointers: true };
 const PRESET: Keys<AgentPreset> = { label: true, slots: true };
 const SLOT: Keys<PresetSlot> = { provider: true, model: true, effort: true };
+const SKILL_PACK: Keys<SkillPackConfig> = { roles: true };
 const SUBTASKS: Keys<SubtaskLimits> = { maxConcurrentPerParent: true, maxConcurrentTotal: true };
 const AUTOPILOT: Keys<AutopilotConfig> = { enabled: true, ci: true, conflicts: true };
 
@@ -190,6 +193,7 @@ const NODES: readonly Node[] = [
   { name: 'RemoteDef', section: 'agents', path: 'remotes.*', keys: Object.keys(REMOTE) },
   { name: 'ProcessAssignmentConfig', section: 'agents', path: 'processes.uatTester', keys: Object.keys(PROCESS) },
   { name: 'AgentPreset', section: 'agents', path: 'agentPresets.*', keys: Object.keys(PRESET) },
+  { name: 'SkillPackConfig', section: 'agents', path: 'skillPacks.*', keys: Object.keys(SKILL_PACK) },
   { name: 'PresetSlot', section: 'agents', path: `agentPresets.*.slots.${PRESET_CAPABILITIES[0]}`, keys: Object.keys(SLOT) },
   { name: 'QuotaConfig', section: 'project', path: 'quota', keys: Object.keys(QUOTA) },
   { name: 'TicketingConfig', section: 'ticketing', path: 'ticketing', keys: Object.keys(TICKETING) },

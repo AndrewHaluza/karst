@@ -49,6 +49,7 @@ import {
   assertActiveAgentPresetReference,
   assertAgentPresetReferences,
 } from './validate/agentPresets.js';
+import { validateSkillPacks } from './validate/skillPacks.js';
 import { validateGraphConfig, assertNoHoistedGraphKeys } from './graphConfig.js';
 import {
   validateArtifactTemplate,
@@ -934,6 +935,7 @@ export function validateManifest(raw: unknown): Manifest {
     resilience: validateResilience(raw.resilience),
     defaultEffort: validateDefaultEffort(raw.defaultEffort),
     agentPresets,
+    skillPacks: validateSkillPacks(raw.skillPacks),
     activeAgentPreset,
     defaultAgentPreset,
     archiveDoneAfterDays: validateArchiveDoneAfterDays(raw.archiveDoneAfterDays),

@@ -121,6 +121,17 @@ const NOT_WRITTEN: Readonly<Record<string, string>> = {
   'processes.*.preset': 'deprecated (§7.4): write.ts drops it; activeAgentPreset and slots replace it',
 };
 
+/**
+ * Leaves the loader accepts and write.ts writes, but that a VALIDATED rich
+ * manifest cannot instance: `skillPacks` names only a BUNDLED pack id, and this
+ * release ships none (`BUNDLED_SKILL_PACKS = []`). The leaf is covered with a
+ * test-registered pack in `manifest/validate/skillPacks.test.ts` and
+ * `skillPacks/registry.test.ts`.
+ */
+const NO_INSTANCE: Readonly<Record<string, string>> = {
+  'skillPacks.*.roles': 'only a bundled pack id may be named, and none ships yet',
+};
+
 /** Legacy spellings the rich manifest cannot carry beside their canonical key. */
 const ALIASES: Readonly<Record<string, string>> = {
   defaultAgentPreset: 'activeAgentPreset',
@@ -155,7 +166,7 @@ describe('tool coverage', () => {
     for (const leaf of SCHEMA_LEAVES) {
       const top = leaf.split('.')[0]!;
       expect(SETUP_EDIT_TOOLS.some((t) => t.inputSchema.properties?.[top] !== undefined), leaf).toBe(true);
-      if (leaf in ALIASES) continue;
+      if (leaf in ALIASES || leaf in NO_INSTANCE) continue;
       if (!LEAVES.some((p) => matches(leaf, p) || matches(`${leaf}.*`, p))) missing.push(leaf);
     }
     expect(missing, 'leaves with no instance in the rich manifest').toEqual([]);

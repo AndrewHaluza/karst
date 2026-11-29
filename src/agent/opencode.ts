@@ -46,6 +46,7 @@ import {
   renderWorkflowCommand,
 } from './workflowCommand.js';
 import { withStamp, writeGeneratedArtifact } from './generatedArtifact.js';
+import { writeSkillPackSkills } from './skillPackMaterialize.js';
 import { renderTestSkill } from './testSkill.js';
 import { opencodeMcpSection, readMcpServersConfig } from './mcpConfig.js';
 import { SUPPORTED, unsupported, type AdapterSurfaces } from './surfaces.js';
@@ -1326,6 +1327,15 @@ export class OpencodeAdapter implements AgentAdapter {
         renderTestSkill(opts.cliTestPrefix),
       );
       if (wrote && isNew) owned.add(testSkillDir);
+    }
+
+    // Karst-owned skill packs (§ skill packs): SKILL.md text beside `karst-test`
+    // in the `.opencode/skills` folder the core discovers. opencode2 reuses this
+    // materializer, so it gets the same files for free.
+    if (opts.skillPacks?.length) {
+      for (const dir of writeSkillPackSkills(join(opts.sessionDir, '.opencode', 'skills'), opts.skillPacks)) {
+        owned.add(dir);
+      }
     }
 
     let entryInvocations: Partial<Record<import('./workflowCommand.js').EntryBasename, string>> | undefined;

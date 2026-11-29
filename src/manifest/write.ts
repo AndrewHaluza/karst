@@ -304,6 +304,9 @@ export function renderManifestText(text: string, manifest: Manifest): string {
     // Without this line Save silently drops the whole block — the failure mode
     // the round-trip test exists to catch.
     agentPresets: manifest.agentPresets,
+    // Bundled skill packs: one line, or Save silently drops the block
+    // (@arch:FIELDCHK). Absent stays absent — no pack changes nothing.
+    skillPacks: manifest.skillPacks,
     // The active preset has TWO spellings (activeAgentPreset canonical,
     // defaultAgentPreset legacy), and only one may reach the file. The Presets
     // tab write path renames defaultAgentPreset → activeAgentPreset; legacy files

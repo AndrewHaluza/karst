@@ -38,6 +38,7 @@ import {
   RESERVED_BASENAMES,
 } from './workflowCommand.js';
 import { withStamp, writeGeneratedArtifact } from './generatedArtifact.js';
+import { writeSkillPackSkills } from './skillPackMaterialize.js';
 import { renderTestSkill } from './testSkill.js';
 import { writeHookSettings } from './settings.js';
 import { claudeSandboxSettings } from './claudeSandbox.js';
@@ -483,7 +484,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const hasWorkflow = (opts.pkg.workflow?.length ?? 0) > 0;
     const solo = opts.soloAgent;
     if (solo) assertSafeAgentName(solo.name);
-    if (artifacts.length === 0 && !hasWorkflow && !solo && !opts.cliContextPrefix) {
+    if (artifacts.length === 0 && !hasWorkflow && !solo && !opts.cliContextPrefix && !opts.skillPacks?.length) {
       return { extraArgs: [], ownedPaths: [] };
     }
     if (opts.pkg.id === KARST_PLUGIN_NAME) {
@@ -619,6 +620,14 @@ export class ClaudeAdapter implements AgentAdapter {
         join(testSkillDir, 'SKILL.md'),
         renderTestSkill(opts.cliTestPrefix),
       );
+    }
+
+    // Karst-owned skill packs (§ skill packs): the SKILL.md text of each ACTIVE
+    // pack, beside `karst-test` in the same plugin the session loads. A skipped
+    // pack never reaches here — the launch reports it as a host event.
+    if (opts.skillPacks?.length) {
+      const { dir: karstDir } = ensureKarstPlugin();
+      owned.push(...writeSkillPackSkills(join(karstDir, 'skills'), opts.skillPacks));
     }
 
     let entryInvocations: Partial<Record<import('./workflowCommand.js').EntryBasename, string>> | undefined;

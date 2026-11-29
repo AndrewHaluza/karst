@@ -2127,6 +2127,40 @@ describe('CodexAdapter approach materialization', () => {
     ).toBe(false);
   });
 
+  it('writes an active skill pack beside karst-test and rewrites it next launch', () => {
+    const worktree = makeWorktree();
+    const adapter = new CodexAdapter();
+    const write = (skillMd: string) =>
+      adapter.materializeApproach!({
+        baseDir: makeBasePackage('bare', []),
+        sessionDir: worktree,
+        pkg: { id: 'bare', label: 'Bare' },
+        cliTestPrefix: 'node "/ext/cli.js" test',
+        skillPacks: [{ id: 'karst-fake', skillMd }],
+      });
+
+    const first = write('# First body\n');
+    const skill = join(worktree, '.agents', 'skills', 'karst-fake', 'SKILL.md');
+    expect(readFileSync(skill, 'utf8')).toContain('# First body');
+    expect(first.ownedPaths).toContain(join(worktree, '.agents', 'skills', 'karst-fake'));
+    expect(existsSync(join(worktree, '.agents', 'skills', 'karst-test', 'SKILL.md'))).toBe(true);
+
+    const second = write('# Second body\n');
+    expect(readFileSync(skill, 'utf8')).toContain('# Second body');
+    expect(second.ownedPaths).not.toContain(join(worktree, '.agents', 'skills', 'karst-fake'));
+  });
+
+  it('with no skillPacks writes no pack folder', () => {
+    const worktree = makeWorktree();
+    new CodexAdapter().materializeApproach!({
+      baseDir: makeBasePackage('bare', []),
+      sessionDir: worktree,
+      pkg: { id: 'bare', label: 'Bare' },
+      cliTestPrefix: 'node "/ext/cli.js" test',
+    });
+    expect(existsSync(join(worktree, '.agents', 'skills', 'karst-fake'))).toBe(false);
+  });
+
   it.each(['start-task', 'fix', 'resolve-conflict', 'resume'])(
     'an approach id slugging to reserved name %s throws',
     (id) => {

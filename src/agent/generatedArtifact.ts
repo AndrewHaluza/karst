@@ -20,6 +20,23 @@ export function withStamp(body: string): string {
   return `${GENERATED_STAMP}\n${body}`;
 }
 
+/**
+ * Stamp a SKILL.md body as karst-generated without breaking its YAML
+ * frontmatter: the marker goes AFTER the closing `---` line when the body opens
+ * with one. A body already carrying the marker is returned unchanged.
+ */
+export function withSkillStamp(body: string): string {
+  if (body.includes(GENERATED_STAMP)) return body;
+  const lines = body.split('\n');
+  if (lines[0]?.trim() === '---') {
+    const close = lines.findIndex((line, index) => index > 0 && line.trim() === '---');
+    if (close > 0) {
+      return [...lines.slice(0, close + 1), GENERATED_STAMP, ...lines.slice(close + 1)].join('\n');
+    }
+  }
+  return `${GENERATED_STAMP}\n${body}`;
+}
+
 /** True only for a readable file carrying the generated marker. */
 export function isGeneratedArtifact(path: string): boolean {
   try {
