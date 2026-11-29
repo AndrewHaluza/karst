@@ -87,3 +87,25 @@ describe('ssh-pending.json', () => {
     expect(readSshPending(d)).toEqual({ pendingStop: [], killPending: [] });
   });
 });
+
+describe('concurrent changes (D830 part C)', () => {
+  it('keeps every record when kill marks and a stop land at once', async () => {
+    const d = dir();
+    await Promise.all([
+      addKillPending(d, 'devbox/karst-0123abcd-1-claude'),
+      addPendingStop(d, ENTRY),
+      addKillPending(d, 'devbox/karst-0123abcd-2-claude'),
+    ]);
+    expect(readSshPending(d)).toEqual({
+      pendingStop: [ENTRY],
+      killPending: ['devbox/karst-0123abcd-1-claude', 'devbox/karst-0123abcd-2-claude'],
+    });
+  });
+
+  it('a concurrent drop removes only its own record', async () => {
+    const d = dir();
+    await addKillPending(d, 'a/x');
+    await Promise.all([dropKillPending(d, 'a/x'), addKillPending(d, 'b/y'), dropPendingStop(d, ENTRY), addPendingStop(d, ENTRY)]);
+    expect(readSshPending(d)).toEqual({ pendingStop: [ENTRY], killPending: ['b/y'] });
+  });
+});

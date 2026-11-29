@@ -3369,7 +3369,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       defaultModel: currentManifest()?.defaultModel ?? null,
       defaultEffort: currentManifest()?.defaultEffort ?? null,
       liveRunUsage: liveHeadless.read,
-      modelCatalog, agentBackends: currentManifest()?.agentBackends, agentSandbox: currentManifest()?.agentSandbox, remotes: currentManifest()?.remotes, remoteTrust: (name, def) => isRemoteTrusted(readRemoteTrust(storageDir, (m) => logger.warn(m)), name, def), sandboxRewritten: (id) => sandboxLife.isRewritten(id), sandboxShell: (id) => sandboxLife.shellAvailability(id), undelivered: (id) => undelivered.get(id),
+      modelCatalog, agentBackends: currentManifest()?.agentBackends, agentSandbox: currentManifest()?.agentSandbox, remotes: currentManifest()?.remotes, remoteTrust: (name, def) => isRemoteTrusted(readRemoteTrust(storageDir, (m) => logger.warn(m)), name, def), sandboxRewritten: (id) => sandboxLife.isRewritten(id), sandboxShell: (id) => sandboxLife.shellAvailability(id), forgetRemote: (id) => sandboxLife.forgetAvailability(id), undelivered: (id) => undelivered.get(id),
     }),
     (worktrees, signal) => loadWorktreeStats(worktrees, defaultGitRunner, logError, signal),
     // The rail's retry meter must draw the budget the driver will actually

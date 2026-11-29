@@ -317,7 +317,7 @@ export function ticketRemoteStopOf(deps: TicketSandboxDeps, ticketId: number): (
   const placement = deps.placementOf?.(ticketId) ?? null;
   if (placement?.backend !== 'ssh') return undefined;
   const { runner } = sshTicketSandbox(deps, ticketId, placement);
-  // Stryker disable next-line OptionalChaining: equivalent, every `sshRunnerFor` runner (the blocked one too) has stopRemoteSession
+  // A trusted `mode: docker` runner has no close stop (no tmux session): `undefined`.
   return runner.stopRemoteSession?.bind(runner);
 }
 

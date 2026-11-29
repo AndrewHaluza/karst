@@ -32,6 +32,7 @@ import type { SandboxInventory } from '../../agent/sandboxInventory.js';
 import { pickTicketSandbox } from '../../agent/sandboxLookup.js';
 import type { QueuedMarker } from '../../agent/bridge/markerFlow.js';
 import { diffSandboxOp } from './sandboxDiffOp.js';
+import { createForgetAvailability } from './forgetAvailability.js';
 import { createShellAvailabilityCache, openSandboxShellOp, sandboxShellAvailability, type ShellTerminalSpec } from './sandboxShellOp.js';
 import { carrySandboxOp } from './sandboxCarryOp.js';
 import { recreateSandboxNoSync, sandboxHasUnsynced } from './sandboxRebaseOps.js';
@@ -269,6 +270,11 @@ export function makeSandboxWiring(w: SandboxWiringInput) {
     },
     onChange: (ticketId) => w.onShellChange?.(ticketId),
   });
+  /** The dashboard's sync reader of the two-unreachable-probe Forget case (D830 step 6): shares `forgetProbeMemory` with the palette op. */
+  const forgetReader = createForgetAvailability({
+    memory: forgetProbeMemory, sshRunner: w.sshRunner, placementOf, projectRoot: w.projectRoot, worktreeOf,
+    onChange: (ticketId) => w.onShellChange?.(ticketId), ...(w.debug ? { debug: w.debug } : {}),
+  });
   /**
    * A palette command has no ticket argument: choose one of THIS project's tickets that has a
    * sandbox (from the runners' listing). Never returns silently: no backend / no sandbox is said.
@@ -454,6 +460,7 @@ export function makeSandboxWiring(w: SandboxWiringInput) {
     isRewritten: (ticketId: number): boolean => rewrittenTickets.has(ticketId),
     /** Dashboard state: whether "Open shell in sandbox" applies now (cached; a stale value refreshes in the background). */
     shellAvailability: (ticketId: number) => shellCache.read(ticketId),
+    forgetAvailability: (ticketId: number) => forgetReader.read(ticketId),
     /** Dashboard "Open shell in sandbox": a terminal with a shell inside the RUNNING sandbox; the agent session is untouched. */
     shell: async (ticketId: number): Promise<void> => {
       const openTerminal = w.openTerminal;

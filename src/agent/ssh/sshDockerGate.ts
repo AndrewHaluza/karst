@@ -118,7 +118,9 @@ const KILL_RETRY_SETTLE_SECONDS = 5;
  * ones this window does not know are live (the other lane of the same ticket).
  * It is the same kill the abort would have run, by the pid the gate recorded,
  * and it exits 1 when a pid is still alive, so the caller refuses the gate.
- * A reused pid only keeps a process, it never kills one.
+ * Known risk: the script has no owner check. If a stale pid file names a pid
+ * that the container later gave to another process, the retry KILLs that
+ * process. This needs the container pid counter to wrap, so the chance is low.
  */
 export function dockerKillRetryScript(liveRunIds: readonly string[], settleSeconds = KILL_RETRY_SETTLE_SECONDS): string {
   const live = liveRunIds.map(assertRunId);

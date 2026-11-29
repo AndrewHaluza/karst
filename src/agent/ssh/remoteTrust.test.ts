@@ -114,3 +114,14 @@ describe('remoteConfirmMessage', () => {
     expect(remoteConfirmDetail('devbox', { ...def, port: undefined, keyPath: undefined, allowHostServices: true })).toContain('allowHostServices: yes');
   });
 });
+
+describe('recordRemoteTrust: concurrent confirms', () => {
+  it('keeps both remotes when two confirms land at once', async () => {
+    const dir = tempDir();
+    const other = { ...def, host: 'other.example.com' };
+    await Promise.all([recordRemoteTrust(dir, 'devbox', def), recordRemoteTrust(dir, 'other', other)]);
+    const trust = readRemoteTrust(dir);
+    expect(isRemoteTrusted(trust, 'devbox', def)).toBe(true);
+    expect(isRemoteTrusted(trust, 'other', other)).toBe(true);
+  });
+});

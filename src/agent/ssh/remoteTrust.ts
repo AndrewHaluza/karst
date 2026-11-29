@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RemoteDef } from '../../manifest/types.js';
+import { KeyedQueue } from '../../artifacts/queue.js';
 
 /** The sibling file of `karst.db`. */
 export const REMOTE_TRUST_FILE = 'ssh-trust.json';
@@ -69,24 +70,30 @@ export function isRemoteTrusted(trust: RemoteTrustRecord, name: string, def: Rem
   return trust[name] === remoteTrustKey(name, def);
 }
 
+/** One queue per trust file (per process). */
+const trustQueue = new KeyedQueue();
+
 /**
  * Store the confirm for ONE remote: temp file + rename, mode 0600, so a crash
  * never leaves half a file. Other remotes' entries are kept.
  */
-export async function recordRemoteTrust(dir: string, name: string, def: RemoteDef, warn?: (message: string) => void): Promise<void> {
+export function recordRemoteTrust(dir: string, name: string, def: RemoteDef, warn?: (message: string) => void): Promise<void> {
   const file = join(dir, REMOTE_TRUST_FILE);
-  const tmp = join(dir, `.${REMOTE_TRUST_FILE}.${process.pid}.${Date.now()}.tmp`);
-  await mkdir(dir, { recursive: true });
-  const next = { ...readRemoteTrust(dir, warn), [name]: remoteTrustKey(name, def) };
-  try {
-    await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-    await chmod(tmp, 0o600);
-    await rename(tmp, file);
-    await chmod(file, 0o600);
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => undefined);
-    throw err;
-  }
+  // The read runs inside the per-file queue, so two concurrent confirms never lose one.
+  return trustQueue.run(file, async () => {
+    const tmp = join(dir, `.${REMOTE_TRUST_FILE}.${process.pid}.${Date.now()}.tmp`);
+    await mkdir(dir, { recursive: true });
+    const next = { ...readRemoteTrust(dir, warn), [name]: remoteTrustKey(name, def) };
+    try {
+      await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+      await chmod(tmp, 0o600);
+      await rename(tmp, file);
+      await chmod(file, 0o600);
+    } catch (err) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw err;
+    }
+  });
 }
 
 /** The modal title: short, names the remote. */

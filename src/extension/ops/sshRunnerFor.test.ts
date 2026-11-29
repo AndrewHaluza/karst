@@ -3,6 +3,7 @@ import { NODE_DOCKER_PROCESS } from '../../agent/docker/dockerProcess.js';
 import { remoteTrustKey } from '../../agent/ssh/remoteTrust.js';
 import { fakeSshProcess, type FakeSshAnswer, type FakeSshProcess } from '../../agent/ssh/fakeSshProcess.js';
 import { sshControlDir } from '../../agent/ssh/sshControlDir.js';
+import { readSshPending } from '../../agent/ssh/sshPending.js';
 import { fakeSbxProcess } from '../../agent/sbx/fakeSbxProcess.js';
 import { createSshGateRegistry, sshGateKey } from '../../agent/ssh/sshGateRegistry.js';
 import { sshProjectPrefix } from '../../agent/ssh/sshNames.js';
@@ -504,5 +505,52 @@ describe('sshRunnerFor: services and ports (D823)', () => {
     expect(t.registry.list().map((h) => h.key)).toEqual([`${fakeSshPlacement(7, 'opencode').sandboxName!.split('/')[1]!}:L:4100`]);
     await runner.stopServices!();
     expect(t.registry.list()).toEqual([]);
+  });
+});
+
+describe('sshRunnerFor: a refused close stop is kept (D830 part A step 3)', () => {
+  const NAME = PLACEMENT.sandboxName!.split('/')[1]!;
+  const keptStop = async (over: Partial<SshRunnerDeps>, reason: string, placement = PLACEMENT, ticket = TICKET): Promise<void> => {
+    const ssh = fakeSshProcess();
+    const warn = vi.fn();
+    const deps = sshDeps(ssh, { warn, ...over });
+    const runner = sshRunnerFor(deps, placement, ticket);
+    expect(await runner.stopRemoteSession!()).toBe('untrusted');
+    expect(warn).toHaveBeenCalledWith(`${reason}: the remote agent of ticket 7 on 'devbox' was not stopped. Karst stops it before the next launch.`);
+    expect(readSshPending(deps.globalStorageDir).pendingStop).toEqual([{ ticketId: 7, sandboxName: NAME }]);
+    untouched(ssh);
+  };
+
+  it('an unconfirmed remote WARNs and records the stop, with no ssh call', async () => {
+    await keptStop({ globalStorageDir: trustDir({}) }, 'ssh remote devbox not confirmed');
+  });
+
+  it('a remote no longer in karst.yml records the stop', async () => {
+    await keptStop({ remotes: () => ({}) }, 'ssh remote devbox not in karst.yml');
+  });
+
+  it('a missing install id records the stop', async () => {
+    await keptStop({ installId: () => undefined }, 'ssh: the karst install id is not available');
+  });
+
+  it('a ticket with no worktree records the stop', async () => {
+    await keptStop({}, 'ssh: ticket 7 has no worktree', PLACEMENT, { ...TICKET, hostWorktreePath: '' });
+  });
+
+  it('a failed control dir check records the stop', async () => {
+    await keptStop({ ensureControlDir: async () => ({ ok: false as const, reason: 'unsafe dir' }) }, 'unsafe dir');
+  });
+
+  it('an invalid name or a docker remote records nothing (no replay reads it)', async () => {
+    const ssh = fakeSshProcess();
+    const warn = vi.fn();
+    const bad = sshDeps(ssh, { warn, globalStorageDir: trustDir({}) });
+    expect(await sshRunnerFor(bad, { ...PLACEMENT, sandboxName: 'devbox/not-a-karst-name' }, TICKET).stopRemoteSession!()).toBe('untrusted');
+    expect(readSshPending(bad.globalStorageDir).pendingStop).toEqual([]);
+    const docker = fakeSshDockerRunnerDeps(ssh, { warn, globalStorageDir: trustDir({}) });
+    expect(await sshRunnerFor(docker, fakeSshPlacement(7, 'opencode'), TICKET).stopRemoteSession!()).toBe('untrusted');
+    expect(readSshPending(docker.globalStorageDir).pendingStop).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    untouched(ssh);
   });
 });

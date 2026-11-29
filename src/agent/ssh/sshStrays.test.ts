@@ -95,3 +95,14 @@ describe('the stray writer (D830)', () => {
     expect(readSshStrays(dir).map((r) => r.ticketId)).toEqual([8]);
   });
 });
+
+describe('concurrent changes', () => {
+  it('keeps every record when two forgets and a drop land at once', async () => {
+    const dir = dirWith();
+    const other = { ...record, path: '/srv/karst/karst-ab12cd34-8-claude', ticketId: 8 };
+    const third = { ...record, path: '/srv/karst/karst-ab12cd34-9-claude', ticketId: 9 };
+    await addSshStray(dir, third);
+    await Promise.all([addSshStray(dir, record), addSshStray(dir, other), dropSshStraysOfTicket(dir, 9), dropSshStray(dir, { remote: 'devbox', path: 'nothing' })]);
+    expect(readSshStrays(dir)).toEqual([record, other]);
+  });
+});

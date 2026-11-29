@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { KeyedQueue } from '../../artifacts/queue.js';
 
 /**
  * The host-side "pending SSH work" record (D830).
@@ -20,6 +21,9 @@ import { join } from 'node:path';
  * is not trusted at all: it warns once and reads as empty (nothing here
  * authorizes anything, but a half-written file must not hide a live record).
  * Writes are atomic (temp + rename) so a crash never leaves half a list.
+ * Each change reads and writes inside one per-file queue, so two concurrent
+ * changes in one process never lose a record. The queue is per process: two
+ * windows that change the file at the same moment can still race.
  */
 
 /** The sibling of `ssh-trust.json` in the globalStorage dir. */
@@ -106,31 +110,36 @@ async function writeSshPending(dir: string, next: SshPending, warn?: (message: s
   }
 }
 
+/** Per-file queue: the read runs inside the queued step, so no change is lost. */
+const queue = new KeyedQueue();
+
+/** Read, change and write under the queue; `undefined` from `change` writes nothing. */
+function mutateSshPending(dir: string, change: (current: SshPending) => SshPending | undefined, warn?: (message: string) => void): Promise<void> {
+  return queue.run(join(dir, SSH_PENDING_FILE), async () => {
+    const next = change(readSshPending(dir, warn));
+    if (next !== undefined) await writeSshPending(dir, next, warn);
+  });
+}
+
 /** Record a stop that must run before the next launch (idempotent). */
-export async function addPendingStop(dir: string, entry: PendingStopEntry, warn?: (message: string) => void): Promise<void> {
-  const current = readSshPending(dir, warn);
-  const pendingStop = hasPendingStop(current, entry) ? current.pendingStop : [...current.pendingStop, entry];
-  await writeSshPending(dir, { pendingStop, killPending: current.killPending }, warn);
+export function addPendingStop(dir: string, entry: PendingStopEntry, warn?: (message: string) => void): Promise<void> {
+  return mutateSshPending(dir, (current) => (hasPendingStop(current, entry) ? undefined : { pendingStop: [...current.pendingStop, entry], killPending: current.killPending }), warn);
 }
 
 /** Drop a stop record (it ran, or its session is gone). */
-export async function dropPendingStop(dir: string, entry: PendingStopEntry, warn?: (message: string) => void): Promise<void> {
-  const current = readSshPending(dir, warn);
-  if (!hasPendingStop(current, entry)) return;
-  const pendingStop = current.pendingStop.filter((e) => !(e.ticketId === entry.ticketId && e.sandboxName === entry.sandboxName));
-  await writeSshPending(dir, { pendingStop, killPending: current.killPending }, warn);
+export function dropPendingStop(dir: string, entry: PendingStopEntry, warn?: (message: string) => void): Promise<void> {
+  return mutateSshPending(dir, (current) => (!hasPendingStop(current, entry) ? undefined : {
+    pendingStop: current.pendingStop.filter((e) => !(e.ticketId === entry.ticketId && e.sandboxName === entry.sandboxName)),
+    killPending: current.killPending,
+  }), warn);
 }
 
 /** Record a `mode: docker` gate kill that must be retried before the next gate (idempotent). */
-export async function addKillPending(dir: string, key: string, warn?: (message: string) => void): Promise<void> {
-  const current = readSshPending(dir, warn);
-  if (hasKillPending(current, key)) return;
-  await writeSshPending(dir, { pendingStop: current.pendingStop, killPending: [...current.killPending, key] }, warn);
+export function addKillPending(dir: string, key: string, warn?: (message: string) => void): Promise<void> {
+  return mutateSshPending(dir, (current) => (hasKillPending(current, key) ? undefined : { pendingStop: current.pendingStop, killPending: [...current.killPending, key] }), warn);
 }
 
 /** Drop a kill-pending mark (the retry succeeded). */
-export async function dropKillPending(dir: string, key: string, warn?: (message: string) => void): Promise<void> {
-  const current = readSshPending(dir, warn);
-  if (!hasKillPending(current, key)) return;
-  await writeSshPending(dir, { pendingStop: current.pendingStop, killPending: current.killPending.filter((k) => k !== key) }, warn);
+export function dropKillPending(dir: string, key: string, warn?: (message: string) => void): Promise<void> {
+  return mutateSshPending(dir, (current) => (!hasKillPending(current, key) ? undefined : { pendingStop: current.pendingStop, killPending: current.killPending.filter((k) => k !== key) }), warn);
 }

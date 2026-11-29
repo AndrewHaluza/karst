@@ -1598,4 +1598,10 @@ describe('ticketRemoteStopOf (D830, an adopted session)', () => {
     const blocked = ticketRemoteStopOf(deps({ placementOf: () => fakeSshPlacement(7) }), 7);
     expect(await blocked!()).toBe('untrusted');
   });
+
+  it('a trusted mode: docker placement has no close stop', () => {
+    const ssh = fakeSshProcess();
+    expect(ticketRemoteStopOf(deps({ placementOf: () => fakeSshPlacement(7, 'opencode'), worktreeOf: () => '/wt', sshRunner: fakeSshDockerRunnerDeps(ssh) }), 7)).toBeUndefined();
+    expect(ssh.calls).toEqual([]);
+  });
 });

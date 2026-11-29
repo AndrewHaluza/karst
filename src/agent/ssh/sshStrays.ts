@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { KeyedQueue } from '../../artifacts/queue.js';
 
 /**
  * The forgotten remote-workspace records (D824, edit 2).
@@ -100,30 +101,39 @@ function sameWorkspace(a: Pick<SshStrayRecord, 'remote' | 'path'>, b: Pick<SshSt
   return a.remote === b.remote && workspaceName(a.path) === workspaceName(b.path);
 }
 
+/** Per-file queue: the read runs inside the queued step, so two concurrent changes never lose a record. */
+const queue = new KeyedQueue();
+
+/** Read, change and write under the queue; `undefined` from `change` writes nothing. */
+function mutateSshStrays(
+  dir: string,
+  change: (current: readonly SshStrayRecord[]) => readonly SshStrayRecord[] | undefined,
+  warn?: (message: string) => void,
+): Promise<void> {
+  return queue.run(join(dir, SSH_STRAYS_FILE), async () => {
+    const next = change(readSshStrays(dir, warn));
+    if (next !== undefined) await writeSshStrays(dir, next, warn);
+  });
+}
+
 /**
  * Record one forgotten workspace (idempotent for the same `<remote>/<path>`):
  * a second Forget of the same workspace refreshes the timestamp.
  */
-export async function addSshStray(dir: string, record: SshStrayRecord, warn?: (message: string) => void): Promise<void> {
-  const current = readSshStrays(dir, warn);
-  const next = [...current.filter((r) => !sameWorkspace(r, record)), record];
-  await writeSshStrays(dir, next, warn);
+export function addSshStray(dir: string, record: SshStrayRecord, warn?: (message: string) => void): Promise<void> {
+  return mutateSshStrays(dir, (current) => [...current.filter((r) => !sameWorkspace(r, record)), record], warn);
 }
 
 /** Drop the record of `<remote>/<path>` (a new placement adopted the name, or Delete ran). */
-export async function dropSshStray(
+export function dropSshStray(
   dir: string,
   workspace: Pick<SshStrayRecord, 'remote' | 'path'>,
   warn?: (message: string) => void,
 ): Promise<void> {
-  const current = readSshStrays(dir, warn);
-  if (!current.some((r) => sameWorkspace(r, workspace))) return;
-  await writeSshStrays(dir, current.filter((r) => !sameWorkspace(r, workspace)), warn);
+  return mutateSshStrays(dir, (current) => (current.some((r) => sameWorkspace(r, workspace)) ? current.filter((r) => !sameWorkspace(r, workspace)) : undefined), warn);
 }
 
 /** Drop every record of one ticket (its Delete ran, or it was cleaned up another way). */
-export async function dropSshStraysOfTicket(dir: string, ticketId: number, warn?: (message: string) => void): Promise<void> {
-  const current = readSshStrays(dir, warn);
-  if (!current.some((r) => r.ticketId === ticketId)) return;
-  await writeSshStrays(dir, current.filter((r) => r.ticketId !== ticketId), warn);
+export function dropSshStraysOfTicket(dir: string, ticketId: number, warn?: (message: string) => void): Promise<void> {
+  return mutateSshStrays(dir, (current) => (current.some((r) => r.ticketId === ticketId) ? current.filter((r) => r.ticketId !== ticketId) : undefined), warn);
 }

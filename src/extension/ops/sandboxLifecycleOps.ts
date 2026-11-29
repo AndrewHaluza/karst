@@ -5,7 +5,7 @@ import { NODE_SBX_PROCESS } from '../../agent/sbx/sbxProcess.js';
 import { isDockerCore } from '../../agent/docker/dockerImage.js';
 import { NODE_DOCKER_PROCESS } from '../../agent/docker/dockerProcess.js';
 import { disposeFailures, disposeResult, disposeStep, type DisposeResult } from '../../agent/disposeResult.js';
-import type { SessionRunner, SandboxTicketRef } from '../../agent/sessionRunner.js';
+import type { SandboxProbe, SessionRunner, SandboxTicketRef } from '../../agent/sessionRunner.js';
 import type { SbxGrantReleaser } from './sbxLaunchOauth.js';
 import { ensureSandboxSynced, probeOf, sandboxRunnerFor, type SandboxSyncDeps, type SandboxSyncTarget } from './sandboxSyncOps.js';
 import { sshPlacementTarget } from './sshPlacementOps.js';
@@ -523,6 +523,24 @@ export function newForgetProbeMemory(): ForgetProbeMemory {
 }
 
 /**
+ * The ONE probe rule of "Forget remote workspace" (D830 step 5), shared by the
+ * palette op and the dashboard reader. `unknown` (unreachable) qualifies the
+ * ticket once two such probes are at least `FORGET_UNREACHABLE_MS` apart (a first
+ * one has no earlier probe, so its gap is 0). `present` before that restarts the
+ * count; `absent` changes nothing. Returns whether the ticket is qualified.
+ */
+export function recordForgetProbe(memory: ForgetProbeMemory, ticketId: number, state: SandboxProbe['state'], now: number): boolean {
+  if (state === 'unknown') {
+    const last = memory.unreachableAt.get(ticketId) ?? now;
+    memory.unreachableAt.set(ticketId, now);
+    if (now - last >= FORGET_UNREACHABLE_MS) memory.qualified.add(ticketId);
+  } else if (state === 'present' && !memory.qualified.has(ticketId)) {
+    memory.unreachableAt.delete(ticketId);
+  }
+  return memory.qualified.has(ticketId);
+}
+
+/**
  * The host seams that only the forget path needs. Kept apart from
  * `SandboxLifecycleDeps` so a stop/remove/sync caller names none of them.
  */
@@ -641,9 +659,9 @@ export async function forgetRemoteWorkspaceOp(deps: ForgetRemoteDeps, target: Sa
       hostWorktreePath: deps.worktreeOf?.(target.ticketId) ?? deps.projectRoot,
     });
     const probe = await probeOf(runner);
+    const qualified = recordForgetProbe(memory, target.ticketId, probe.state, (deps.forget.now ?? Date.now)());
     if (probe.state === 'present') {
-      if (!memory.qualified.has(target.ticketId)) {
-        memory.unreachableAt.delete(target.ticketId);
+      if (!qualified) {
         deps.notify.warn(`The remote workspace of ${target.ticketLabel} stays: ssh remote ${remote} answers, so the workspace is usable. Karst offers "Forget remote workspace" only for a remote that is removed, not confirmed, or unreachable in two probes at least 30 s apart.`);
         return false;
       }
@@ -653,12 +671,7 @@ export async function forgetRemoteWorkspaceOp(deps: ForgetRemoteDeps, target: Sa
       return false;
     } else {
       // `unknown` is the unreachable case: it needs TWO failed probes 30 s apart.
-      const now = (deps.forget.now ?? Date.now)();
-      // A first failed probe has no earlier one: it counts as a gap of 0, which never qualifies.
-      const last = memory.unreachableAt.get(target.ticketId) ?? now;
-      memory.unreachableAt.set(target.ticketId, now);
-      if (now - last >= FORGET_UNREACHABLE_MS) memory.qualified.add(target.ticketId);
-      if (!memory.qualified.has(target.ticketId)) {
+      if (!qualified) {
         deps.notify.warn(`ssh remote ${remote} did not answer. Karst offers "Forget remote workspace" after a second failed probe at least 30 s later, so a short drop is not mistaken for a dead remote.`);
         return false;
       }
