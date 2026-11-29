@@ -4668,12 +4668,25 @@ repositories:
     }
   });
 
-  it('refuses a pack id that is not bundled (the shipped registry is empty today)', () => {
+  it('refuses a pack id that is not bundled (karst-browser is the only one today)', () => {
+    const { path, cleanup } = fixture(
+      withExtra('skillPacks:\n  karst-nope: { roles: [uatTester] }\n'),
+    );
+    try {
+      expect(() => loadManifest(path)).toThrow(/unknown skill pack id "karst-nope"/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('loads the bundled karst-browser pack when the manifest grants it a role', () => {
     const { path, cleanup } = fixture(
       withExtra('skillPacks:\n  karst-browser: { roles: [uatTester] }\n'),
     );
     try {
-      expect(() => loadManifest(path)).toThrow(/unknown skill pack id "karst-browser"/);
+      expect(loadManifest(path).skillPacks).toEqual({
+        'karst-browser': { roles: ['uatTester'] },
+      });
     } finally {
       cleanup();
     }

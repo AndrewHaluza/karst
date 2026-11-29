@@ -544,14 +544,16 @@ agents:
   review: { role: review }
 
 # Bundled karst skill packs (optional). A pack gives an agent role a SKILL.md
-# and ONE karst-owned MCP server. The ids are the packs karst ships — this
-# release ships none, so the example below is illustrative only. Roles:
-# `implementation` (the interactive ticket session) and `uatTester` (the
-# headless UAT tester). A pack never runs in a sandbox or off the host, and
-# users cannot register their own MCP servers.
+# and ONE karst-owned MCP server. `karst-browser` is the pack this release
+# ships: browser control through a pinned `chrome-devtools-mcp`, driving the
+# Chrome installed on the host in an isolated temporary profile (needs Chrome
+# and npx; without either the pack is skipped with a host event). No pack is
+# active until it is named here. Roles: `implementation` (the interactive
+# ticket session) and `uatTester` (the headless UAT tester). A pack never runs
+# in a sandbox or off the host, and users cannot register their own MCP servers.
 #
 # skillPacks:
-#   karst-browser: { roles: [implementation, uatTester] }
+#   karst-browser: { roles: [uatTester] }
 
 # Inside AI process assignments (optional). Each inside process — Ticket
 # analysis, UAT test, UAT fix, Review, Review fix, and the PR description —

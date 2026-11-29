@@ -12,6 +12,7 @@
 
 import type { McpServerEntry } from '../agent/mcpConfig.js';
 import type { Manifest, SkillPackRole } from '../manifest/types.js';
+import { BROWSER_PACK } from './packs/browser.js';
 
 /** The roles a pack may be granted to. The manifest validator names this list. */
 export const SKILL_PACK_ROLES: readonly SkillPackRole[] = ['implementation', 'uatTester'];
@@ -47,10 +48,11 @@ export interface SkillPack {
 }
 
 /**
- * The packs karst ships. Empty in this ticket — the seam lands before the first
- * real pack (`karst-browser`), so nothing changes for a user.
+ * The packs karst ships. `karst-browser` is the first with a real pack
+ * (`packs/browser.ts`); every one is OFF until a manifest grants it a role, so
+ * a manifest with no `skillPacks` block behaves exactly as before.
  */
-export const BUNDLED_SKILL_PACKS: readonly SkillPack[] = [];
+export const BUNDLED_SKILL_PACKS: readonly SkillPack[] = [BROWSER_PACK];
 
 /** The ids a manifest may name. The validator's known-id set. */
 export function bundledSkillPackIds(): readonly string[] {
