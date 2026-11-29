@@ -13,7 +13,7 @@ export const ENVIRONMENT_SIGNATURE_PREFIX = 'environment signature:';
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
-const SIGNATURES: readonly { pattern: RegExp; reason: string }[] = [
+const SIGNATURES: readonly { pattern: RegExp; reason: string; unless?: (plain: string) => boolean }[] = [
   { pattern: /exceeded the test timeout/i, reason: 'a gate or test timeout' },
   { pattern: /timed out waiting \d+\s*ms from config\.webServer|webServer.{0,40}time(?:d )?out/i, reason: 'a gate or test timeout' },
   // Scoped to the fixture step and to a spawnSync call: a bare ETIMEDOUT can sit in a test title.
@@ -22,7 +22,11 @@ const SIGNATURES: readonly { pattern: RegExp; reason: string }[] = [
   // Before the parse line: a suite-level FAIL has no test id, so both lines print and the port window is the cause.
   { pattern: /no free window of/i, reason: 'no free port window' },
   { pattern: /base check skipped: some vitest failures are not parseable/i, reason: 'the base check could not parse the vitest failures' },
-  { pattern: /not (?:a )?screenshot mismatch/i, reason: 'a failure that is not a screenshot mismatch' },
+  // The line names every failure that is not a screenshot, which includes the layout ledger
+  // verdict test: a NEW or STALE ledger entry is a deterministic ticket failure, so a run that
+  // includes it never passes on a re-run (T1423). Only a FAILED ledger verdict counts: a passing
+  // list line for the same test must not hide a timeout flake.
+  { pattern: /not (?:a )?screenshot mismatch/i, reason: 'a failure that is not a screenshot mismatch', unless: ledgerVerdictFailed },
   // A run above the base-check cap names too many screenshots for a per-screenshot base
   // check; it is a ticket failure that needs the agent, never an environment fault (T1325).
 ];
@@ -42,6 +46,32 @@ const PLAYWRIGHT_FAIL_LINE_RES: readonly RegExp[] = [
   /^\d+ failed\b/,
 ];
 
+const LEDGER_VERDICT_RE = /layout ledger verdict/i;
+const NOT_SCREENSHOT_LINE_RE = /not (?:a )?screenshot mismatch/i;
+// The Playwright summary blocks: `N failed` opens the failed titles, the next count line closes them.
+const FAILED_BLOCK_RE = /^\d+ failed\b/;
+const OTHER_BLOCK_RE = /^\d+ (?:flaky|skipped|passed|did not run|interrupted)\b/;
+
+/**
+ * True when the output names the layout ledger verdict test as a failure: on the base-check line,
+ * on a Playwright failure mark or header, or in the `N failed` summary block (T1423).
+ */
+function ledgerVerdictFailed(plain: string): boolean {
+  let inFailedBlock = false;
+  for (const raw of plain.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (FAILED_BLOCK_RE.test(line)) {
+      inFailedBlock = true;
+      continue;
+    }
+    if (OTHER_BLOCK_RE.test(line)) inFailedBlock = false;
+    if (!LEDGER_VERDICT_RE.test(line)) continue;
+    if (inFailedBlock || NOT_SCREENSHOT_LINE_RE.test(line)) return true;
+    if (PLAYWRIGHT_FAIL_LINE_RES.some((re) => re.test(line))) return true;
+  }
+  return false;
+}
+
 /** True when the output holds a real screenshot mismatch or a failing test line. */
 function holdsRealFailure(plain: string): boolean {
   if (SCREENSHOT_DIFF_RE.test(plain)) return true;
@@ -56,7 +86,10 @@ const GATE_TIMEOUT_REASON = 'the gate timed out with no failing test or screensh
 /** The reason a failed gate's output looks like an environment fault, or null. */
 export function environmentSignature(_gateName: string, output: string): string | null {
   const plain = output.replace(ANSI_RE, '');
-  for (const { pattern, reason } of SIGNATURES) if (pattern.test(plain)) return reason;
+  for (const { pattern, reason, unless } of SIGNATURES) {
+    if (unless?.(plain) === true) continue;
+    if (pattern.test(plain)) return reason;
+  }
   // A timeout after a real mismatch or a failing test is a ticket failure that needs the agent.
   if (GATE_TIMEOUT_RE.test(plain) && !holdsRealFailure(plain)) return GATE_TIMEOUT_REASON;
   return null;
