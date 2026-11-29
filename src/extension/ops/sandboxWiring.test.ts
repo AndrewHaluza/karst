@@ -20,7 +20,7 @@ import { SSH_STRAYS_FILE, readSshStrays } from '../../agent/ssh/sshStrays.js';
 import { sshProjectPrefix } from '../../agent/ssh/sshNames.js';
 import { sshControlPath } from '../../agent/ssh/sshProcess.js';
 import { REMOVE_FOREIGN } from './sandboxForeignOps.js';
-import { forgetRemoteWorkspaceOp } from './sandboxLifecycleOps.js';
+import { forgetRemoteWorkspaceOp, FORGET_UNREACHABLE_MS } from './sandboxLifecycleOps.js';
 import { returningStraysOp } from './sshStrayReturnOps.js';
 import { confirmRemoteTrust } from './sshTrustOps.js';
 import { dropPendingStop } from '../../agent/ssh/sshPending.js';
@@ -1944,5 +1944,50 @@ describe('makeSandboxWiring.returningStrays binds the window seams (D830 step 5d
     set.run('sbx', 'box-c', c);
     const { deps } = await strayDeps();
     expect(deps.liveWorkspaceNames()).toEqual(['devbox/box-a']);
+  });
+});
+
+describe('makeSandboxWiring forgetAvailability (D830 step 6, the dashboard Forget)', () => {
+  const DOWN = { '# karst-ssh-probe': { code: 255, transport: true } } as const;
+  const REASON = "ssh remote 'devbox' did not answer in two probes at least 30 s apart";
+
+  const setup = (over: Partial<SandboxWiringInput> = {}) => {
+    recordPlacement(store, id, fakeSshPlacement(id), 'claude');
+    const ssh = fakeSshProcess(DOWN);
+    let clock = 1_000;
+    const { w } = wiring({ backendOn: () => true, projectRoot: () => '/p', sshRunner: fakeSshRunnerDeps(ssh), now: () => clock, ...over });
+    return { w, ssh, tick: (ms: number) => { clock += ms; } };
+  };
+
+  it('offers Forget after two failed background probes 30 s apart, and re-pushes the dashboard', async () => {
+    const onShellChange = vi.fn();
+    const { w, ssh, tick } = setup({ onShellChange });
+    expect(w.forgetAvailability(id)).toBeUndefined();
+    await vi.waitFor(() => expect(ssh.calls).toHaveLength(1));
+    tick(FORGET_UNREACHABLE_MS);
+    w.forgetAvailability(id);
+    await vi.waitFor(() => expect(onShellChange).toHaveBeenCalledWith(id));
+    expect(w.forgetAvailability(id)).toEqual({ available: true, reason: REASON });
+  });
+
+  it('a throw of the dashboard re-push goes to debug', async () => {
+    const debug = vi.fn();
+    const { w, ssh, tick } = setup({ onShellChange: () => { throw new Error('push failed'); }, debug });
+    w.forgetAvailability(id);
+    await vi.waitFor(() => expect(ssh.calls).toHaveLength(1));
+    tick(FORGET_UNREACHABLE_MS);
+    w.forgetAvailability(id);
+    await vi.waitFor(() => expect(debug).toHaveBeenCalledWith(`forget probe of ticket ${String(id)} failed: push failed`));
+  });
+
+  it('with no re-push seam, a qualified ticket is still offered and nothing fails', async () => {
+    const debug = vi.fn();
+    const { w, ssh, tick } = setup({ debug });
+    w.forgetAvailability(id);
+    await vi.waitFor(() => expect(ssh.calls).toHaveLength(1));
+    tick(FORGET_UNREACHABLE_MS);
+    w.forgetAvailability(id);
+    await vi.waitFor(() => expect(w.forgetAvailability(id)).toEqual({ available: true, reason: REASON }));
+    expect(debug.mock.calls.filter(([m]) => String(m).startsWith('forget probe'))).toEqual([]);
   });
 });

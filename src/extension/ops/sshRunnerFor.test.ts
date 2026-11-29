@@ -529,6 +529,14 @@ describe('sshRunnerFor: a refused close stop is kept (D830 part A step 3)', () =
     await keptStop({ remotes: () => ({}) }, 'ssh remote devbox not in karst.yml');
   });
 
+  it('with no warn seam, the stop is still recorded', async () => {
+    const ssh = fakeSshProcess();
+    const { warn: _warn, ...deps } = sshDeps(ssh, { remotes: () => ({}) });
+    const runner = sshRunnerFor(deps, PLACEMENT, TICKET);
+    expect(await runner.stopRemoteSession!()).toBe('untrusted');
+    expect(readSshPending(deps.globalStorageDir).pendingStop).toEqual([{ ticketId: 7, sandboxName: NAME }]);
+  });
+
   it('a missing install id records the stop', async () => {
     await keptStop({ installId: () => undefined }, 'ssh: the karst install id is not available');
   });

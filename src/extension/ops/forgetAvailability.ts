@@ -72,6 +72,7 @@ export function createForgetAvailability(deps: ForgetAvailabilityDeps): ForgetAv
     read: (ticketId: number): ForgetAvailability => {
       const placement = deps.placementOf(ticketId);
       const remote = eligibleRemote(placement);
+      // Stryker disable next-line ConditionalExpression: equivalent, a null placement has no remote; the check narrows the type.
       if (remote === undefined || placement === null) return undefined;
       const last = probedAt.get(ticketId);
       if (!inFlight.has(ticketId) && (last === undefined || now() - last >= FORGET_UNREACHABLE_MS)) probe(ticketId, placement);

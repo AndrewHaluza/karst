@@ -104,6 +104,7 @@ describe('createForgetAvailability (D830 step 6, the dashboard)', () => {
     ['a host placement', { placementOf: (): TicketPlacement => ({ backend: 'host', core: 'claude', sandboxName: null, reason: null }) }],
     ['no ssh deps', { sshRunner: undefined }],
     ['an undeclared remote', { sshRunner: fakeSshRunnerDeps(fakeSshProcess(DOWN), { remotes: () => ({}) }) }],
+    ['no remotes table', { sshRunner: fakeSshRunnerDeps(fakeSshProcess(DOWN), { remotes: () => undefined }) }],
     ['an unconfirmed remote', { sshRunner: fakeSshRunnerDeps(fakeSshProcess(DOWN), { globalStorageDir: fakeTrustDir({}) }) }],
   ])('%s: undefined and no ssh call (the static rule covers it, D553)', async (_name, over) => {
     const h = harness(DOWN, over);

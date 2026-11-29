@@ -273,7 +273,7 @@ export function makeSandboxWiring(w: SandboxWiringInput) {
   /** The dashboard's sync reader of the two-unreachable-probe Forget case (D830 step 6): shares `forgetProbeMemory` with the palette op. */
   const forgetReader = createForgetAvailability({
     memory: forgetProbeMemory, sshRunner: w.sshRunner, placementOf, projectRoot: w.projectRoot, worktreeOf,
-    onChange: (ticketId) => w.onShellChange?.(ticketId), ...(w.debug ? { debug: w.debug } : {}),
+    onChange: (ticketId) => w.onShellChange?.(ticketId), ...(w.debug ? { debug: w.debug } : {}), ...(w.now ? { now: w.now } : {}),
   });
   /**
    * A palette command has no ticket argument: choose one of THIS project's tickets that has a
