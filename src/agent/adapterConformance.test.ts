@@ -54,6 +54,12 @@ function withRecordedSpawn(
     cwd: string,
     opts?: HeadlessSpawnOptions,
   ) => {
+    // codex reads its configured MCP servers before the run. That discovery is
+    // not the RUN argv this suite asserts on, so it is answered with an empty
+    // list and kept out of `calls` (codex.integration.test.ts pins it).
+    if (args.at(-1) === '--json' && args.at(-2) === 'list' && args.at(-3) === 'mcp') {
+      return { stdout: '[]', stderr: '', exitCode: 0 };
+    }
     calls.push({ command, args, cwd, opts });
     return { stdout: result.stdout, stderr: result.stderr ?? '', exitCode: result.exitCode };
   };

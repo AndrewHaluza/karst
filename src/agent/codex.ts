@@ -32,6 +32,7 @@ import type {
   Materialized,
   RunHeadlessOpts,
 } from './adapter.js';
+import type { AccountLaunch } from './accounts/resolve.js';
 import {
   RESERVED_BASENAMES,
   START_TASK_DESCRIPTION,
@@ -53,7 +54,7 @@ import { headlessPreview, type HeadlessSpawnOptions } from './headlessSpawn.js';
 import { hookFailureLogPath } from './hookFailureLog.js';
 import { resolveNodeExecutable } from './nodeExecutable.js';
 import { hookCommandDir, hookNodeCommand, writeBridgeScripts } from './hookBridgeFiles.js';
-import { codexMcpConfigArgs, readMcpServersConfig } from './mcpConfig.js';
+import { codexMcpConfigArgs, readMcpServersConfig, tomlKey } from './mcpConfig.js';
 import { SUPPORTED, unsupported, type AdapterSurfaces } from './surfaces.js';
 import { attachUsage, extractTokenUsage } from './tokenUsage.js';
 import { renderInstructionsPointer } from './instructions.js';
@@ -227,10 +228,95 @@ export type SpawnHeadless = (
 const defaultSpawn: SpawnHeadless = (command, args, cwd, opts) =>
   HOST_SESSION_RUNNER.runHeadless(command, args, cwd, opts);
 
+export const CODEX_MCP_LIST_TIMEOUT_MS = 10_000;
+
+/**
+ * `features.plugins=false` keeps plugin-provided servers out of the list. A
+ * plugin server has no entry in the config `mcp_servers` table, so an
+ * `enabled=false` override for it creates a server with no transport, and
+ * codex-cli 0.166.0 refuses the whole config ("invalid transport").
+ */
+const CODEX_MCP_LIST_ARGS = ['--config', 'features.plugins=false', 'mcp', 'list', '--json'];
+
+/**
+ * One `mcp_servers={<name>={enabled=false},...}` override for all names. The
+ * names are on the VALUE side, where codex reads TOML quoted keys. On the KEY
+ * side codex splits at each `.` and ignores quotes, so
+ * `mcp_servers."a.b".enabled=false` makes a server named `"a` and codex-cli
+ * 0.166.0 refuses the config. Returns undefined for an empty list.
+ */
+export function codexMcpDisableOverride(names: readonly string[]): string | undefined {
+  if (names.length === 0) return undefined;
+  return `mcp_servers={${names.map((name) => `${tomlKey(name)}={enabled=false}`).join(',')}}`;
+}
+
+type ConfiguredMcpNames = { names: string[] } | { reason: string };
+
 function diagnostic(text: string): string {
   return text.length <= MAX_DIAGNOSTIC_CHARS
     ? text
     : `${text.slice(0, MAX_DIAGNOSTIC_CHARS)}…`;
+}
+
+/**
+ * The MCP servers the operator's codex config would start in a headless run,
+ * read from `codex mcp list --json`.
+ *
+ * `-c` overrides are DEEP-MERGED into codex's config layers, so the
+ * `mcp_servers={}` reset changes nothing on codex-cli 0.166.0; one
+ * `enabled=false` per config-defined server does (codexMcpDisableOverride). The list runs
+ * with the SAME account (binary, args, account env), caller env and cwd as the
+ * run, so `CODEX_HOME` and the project layer match exactly what the run reads.
+ *
+ * Never throws: a spawn error, a timeout, a non-zero exit or an unexpected
+ * shape returns the reason (one debug line). The caller warns and continues —
+ * one broken personal config must not stop karst automation.
+ */
+async function codexConfiguredMcpNames(
+  spawn: SpawnHeadless,
+  acct: AccountLaunch,
+  cwd: string,
+  env: Readonly<Record<string, string>> | undefined,
+  debug: ((message: string) => void) | undefined,
+): Promise<ConfiguredMcpNames> {
+  const reason = (why: string): ConfiguredMcpNames => {
+    debug?.(`[agent:codex] MCP discovery: ${why}`);
+    return { reason: why };
+  };
+  let result: HeadlessSpawnResult;
+  try {
+    result = await spawn(acct.binary, [...acct.args, ...CODEX_MCP_LIST_ARGS], cwd, {
+      ...accountSpawnEnv(acct),
+      timeoutMs: CODEX_MCP_LIST_TIMEOUT_MS,
+      onDebug: debug,
+      env,
+    });
+  } catch (error) {
+    return reason(`codex mcp list failed to run: ${(error as Error).message}`);
+  }
+  if (result.exitCode !== 0) {
+    return reason(
+      `codex mcp list exited ${result.exitCode}: ${headlessPreview(result.stderr || result.stdout)}`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch (error) {
+    return reason(`codex mcp list --json was not JSON: ${(error as Error).message}`);
+  }
+  if (!Array.isArray(parsed)) {
+    return reason('codex mcp list --json did not return an array');
+  }
+  const names: string[] = [];
+  for (const entry of parsed) {
+    const name = (entry as { name?: unknown } | null)?.name;
+    if (typeof name !== 'string') {
+      return reason('codex mcp list --json had an entry without a string name');
+    }
+    names.push(name);
+  }
+  return { names };
 }
 
 export function parseCodexJsonl(
@@ -746,6 +832,9 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   async runHeadless(opts: RunHeadlessOpts): Promise<HeadlessResult> {
+    // Resolved BEFORE the MCP discovery spawn so both invocations see the same
+    // account (a different CODEX_HOME would list a different config).
+    const acct = accountLaunchFor('codex', CODEX_BIN, accountForLaunch('codex', opts.resume, opts.account));
     const args = opts.resume
       ? ['exec', 'resume', '--json']
       : ['exec', '--json'];
@@ -758,10 +847,35 @@ export class CodexAdapter implements AgentAdapter {
     // (869ekt1 — the claude-adapter twin of this fix; the concrete incident was
     // a claude-side plugin, but the property this closes is per-core).
     // `-c`/`--config` is documented repeatable (already used below for
-    // `--model` and, on an effort, `model_reasoning_effort`); this override
-    // replaces the WHOLE `mcp_servers` table with an empty TOML inline table
-    // for this invocation only — never writes the config file.
+    // `--model` and, on an effort, `model_reasoning_effort`). This empty inline
+    // table is kept for older CLIs, but it is MERGED into the config layers, not
+    // a replacement: on codex-cli 0.166.0 it changes nothing. Isolation is one
+    // `enabled=false` per server the operator's config defines, read from
+    // `codex mcp list --json` under the same account (see
+    // codexMcpDisableOverride). Plugin-provided servers are not disabled: an
+    // override for them is refused, and to turn off plugins also removes
+    // plugin skills.
     args.push('--config', 'mcp_servers={}');
+    // A Stop that already landed has nothing to isolate: skip the extra spawn
+    // (and its warning) and let the run's own abort path answer.
+    if (!opts.signal?.aborted) {
+      const configured = await codexConfiguredMcpNames(
+        this.spawnHeadless,
+        acct,
+        opts.cwd,
+        opts.env,
+        opts.debug,
+      );
+      if ('names' in configured) {
+        // Every config-defined server is disabled. A server the RUN itself
+        // registers (D842's pack servers) must be excluded here before it is
+        // pushed, because disabling it would silently drop it from the run.
+        const disable = codexMcpDisableOverride(configured.names);
+        if (disable) args.push('--config', disable);
+      } else {
+        console.warn(`[agent:codex] headless MCP isolation incomplete: ${configured.reason}`);
+      }
+    }
     if (opts.model) args.push('--model', opts.model);
     if (opts.effort) args.push('--config', `model_reasoning_effort=${opts.effort}`);
     appendPolicyArgs(args, opts.permissionMode, opts.policy, opts.cwd);
@@ -804,7 +918,6 @@ export class CodexAdapter implements AgentAdapter {
         ? `[agent:codex] console stream: rendering JSONL events as readable lines`
         : `[agent:codex] console stream: none — no onOutput hook`,
     );
-    const acct = accountLaunchFor('codex', CODEX_BIN, accountForLaunch('codex', opts.resume, opts.account));
     let result: HeadlessSpawnResult;
     try {
       result = await this.spawnHeadless(acct.binary, [...acct.args, ...args], opts.cwd, {

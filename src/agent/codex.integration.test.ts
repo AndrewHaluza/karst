@@ -15,10 +15,12 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  CODEX_MCP_LIST_TIMEOUT_MS,
   CodexAdapter,
   parseCodexJsonl,
   type SpawnHeadless,
 } from './codex.js';
+import { configureAccounts, resetAccounts } from './accounts/registry.js';
 import { resolveNodeExecutable } from './nodeExecutable.js';
 import { writeCurrentEndpoint, readCurrentEndpoint, currentEndpointPath, projectEndpointKey } from './hookFailureLog.js';
 
@@ -35,19 +37,44 @@ const okJsonl = [
   JSON.stringify({ type: 'turn.completed', usage: {} }),
 ].join('\n');
 
-function fakeSpawn(
-  result: { stdout: string; stderr?: string; exitCode: number },
-): SpawnHeadless {
-  return async () => ({
-    stdout: result.stdout,
-    stderr: result.stderr ?? '',
-    exitCode: result.exitCode,
-  });
+type SpawnResult = { stdout: string; stderr?: string; exitCode: number };
+
+/** `codex mcp list --json` — the discovery spawn every headless codex run makes first. */
+function isMcpListCall(args: string[]): boolean {
+  return args.at(-1) === '--json' && args.at(-2) === 'list' && args.at(-3) === 'mcp';
+}
+
+function fakeSpawn(result: SpawnResult, mcpList: SpawnResult = { stdout: '[]', exitCode: 0 }): SpawnHeadless {
+  return async (_command, args) => {
+    const answer = isMcpListCall(args) ? mcpList : result;
+    return { stdout: answer.stdout, stderr: answer.stderr ?? '', exitCode: answer.exitCode };
+  };
+}
+
+/** Every spawn a mocked adapter made, in order, with its argv destructured. */
+function spawned(
+  spawn: { mock: { calls: unknown[][] } },
+): Array<{ command: string; args: string[]; cwd: string; opts?: Record<string, unknown> }> {
+  return spawn.mock.calls.map((call) => ({
+    command: call[0] as string,
+    args: call[1] as string[],
+    cwd: call[2] as string,
+    opts: call[3] as Record<string, unknown> | undefined,
+  }));
+}
+
+/** The `exec` spawn (the run itself), skipping the `mcp list` discovery call. */
+function execSpawn(spawn: { mock: { calls: unknown[][] } }) {
+  const exec = spawned(spawn).find((call) => call.args.includes('exec'));
+  if (!exec) throw new Error('the adapter never spawned an exec run');
+  return exec;
 }
 
 const temporaryRoots: string[] = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  resetAccounts();
   while (temporaryRoots.length > 0) {
     rmSync(temporaryRoots.pop()!, { recursive: true, force: true });
   }
@@ -1546,7 +1573,8 @@ describe('parseCodexJsonl', () => {
 describe('CodexAdapter headless execution', () => {
   it('forwards the abort signal into the headless spawn', async () => {
     let seenOpts: { signal?: AbortSignal } | undefined;
-    const spawn: SpawnHeadless = async (_cmd, _args, _cwd, opts) => {
+    const spawn: SpawnHeadless = async (_cmd, args, _cwd, opts) => {
+      if (isMcpListCall(args)) return { stdout: '[]', stderr: '', exitCode: 0 };
       seenOpts = opts;
       return { stdout: okJsonl, stderr: '', exitCode: 0 };
     };
@@ -1563,7 +1591,8 @@ describe('CodexAdapter headless execution', () => {
 
   it('forwards the headless deadline into the spawn', async () => {
     let seenOpts: { timeoutMs?: number } | undefined;
-    const spawn: SpawnHeadless = async (_cmd, _args, _cwd, opts) => {
+    const spawn: SpawnHeadless = async (_cmd, args, _cwd, opts) => {
+      if (isMcpListCall(args)) return { stdout: '[]', stderr: '', exitCode: 0 };
       seenOpts = opts;
       return { stdout: okJsonl, stderr: '', exitCode: 0 };
     };
@@ -1577,7 +1606,8 @@ describe('CodexAdapter headless execution', () => {
 
   it('forwards the run env into the spawn', async () => {
     let seenOpts: { env?: Readonly<Record<string, string>> } | undefined;
-    const spawnFn: SpawnHeadless = async (_cmd, _args, _cwd, o) => {
+    const spawnFn: SpawnHeadless = async (_cmd, args, _cwd, o) => {
+      if (isMcpListCall(args)) return { stdout: '[]', stderr: '', exitCode: 0 };
       seenOpts = o;
       return { stdout: okJsonl, stderr: '', exitCode: 0 };
     };
@@ -1588,7 +1618,8 @@ describe('CodexAdapter headless execution', () => {
 
   it('forwards onOutput into the headless spawn, rendering JSONL as readable lines', async () => {
     let seenOpts: { onOutput?: (chunk: { stream: 'stdout' | 'stderr'; text: string }) => void } | undefined;
-    const spawn: SpawnHeadless = async (_cmd, _args, _cwd, opts) => {
+    const spawn: SpawnHeadless = async (_cmd, args, _cwd, opts) => {
+      if (isMcpListCall(args)) return { stdout: '[]', stderr: '', exitCode: 0 };
       seenOpts = opts;
       return { stdout: okJsonl, stderr: '', exitCode: 0 };
     };
@@ -1650,10 +1681,150 @@ describe('CodexAdapter headless execution', () => {
   it('isolates the run from the operator\'s configured MCP servers', async () => {
     const spawn = vi.fn(fakeSpawn({ stdout: okJsonl, exitCode: 0 }));
     await new CodexAdapter(spawn).runHeadless({ cwd: '/wt', prompt: '- inspect' });
-    const args = spawn.mock.calls[0]![1] as string[];
+    const args = execSpawn(spawn).args;
     const idx = args.indexOf('--config');
     expect(idx).toBeGreaterThanOrEqual(0);
     expect(args[idx + 1]).toBe('mcp_servers={}');
+  });
+
+  it('adds no disable override when the config defines no MCP server', async () => {
+    const spawn = vi.fn(fakeSpawn({ stdout: okJsonl, exitCode: 0 }));
+    await new CodexAdapter(spawn).runHeadless({ cwd: '/wt', prompt: '- inspect' });
+    const args = execSpawn(spawn).args;
+    expect(args.filter((arg) => arg.startsWith('mcp_servers'))).toEqual(['mcp_servers={}']);
+  });
+
+  it('does not probe the MCP config when the run was already aborted', async () => {
+    const spawn = vi.fn(fakeSpawn({ stdout: okJsonl, exitCode: 0 }));
+    const controller = new AbortController();
+    controller.abort();
+    // The fake spawn ignores the signal; the assertion is about the DISCOVERY
+    // spawn, which must not happen for a run that is already over.
+    await new CodexAdapter(spawn).runHeadless({
+      cwd: '/wt',
+      prompt: 'go',
+      signal: controller.signal,
+    });
+    expect(spawned(spawn).some((call) => isMcpListCall(call.args))).toBe(false);
+  });
+
+  it('disables each configured MCP server by name, because the empty table is merged not replaced', async () => {
+    const spawn = vi.fn(
+      fakeSpawn(
+        { stdout: okJsonl, exitCode: 0 },
+        { stdout: JSON.stringify([{ name: 'userone' }, { name: 'a.b' }]), exitCode: 0 },
+      ),
+    );
+    await new CodexAdapter(spawn).runHeadless({ cwd: '/wt', prompt: '- inspect' });
+    const args = execSpawn(spawn).args;
+    const configs = args.flatMap((arg, i) => (args[i - 1] === '--config' ? [arg] : []));
+    expect(configs.slice(0, 2)).toEqual([
+      'mcp_servers={}',
+      // The names are on the VALUE side: codex splits the `-c` KEY at each `.`
+      // and ignores quotes, so `mcp_servers."a.b".enabled=false` makes a
+      // server named `"a` and codex-cli 0.166.0 refuses the config.
+      'mcp_servers={userone={enabled=false},"a.b"={enabled=false}}',
+    ]);
+    expect(args.some((arg) => arg.startsWith('mcp_servers.'))).toBe(false);
+  });
+
+  it('reads the configured names with the same account, env and cwd as the run', async () => {
+    configureAccounts({
+      codex: {
+        active: 'work',
+        list: {
+          work: {
+            kind: 'subscription',
+            source: 'command',
+            dir: '/h/work',
+            command: '/opt/codex-work',
+            args: ['--account-flag'],
+            env: { CODEX_ACCOUNT_ENV: 'yes' },
+          },
+        },
+      },
+    });
+    const spawn = vi.fn(fakeSpawn({ stdout: okJsonl, exitCode: 0 }));
+    const env = { KARST_DB: '/x/karst.db' };
+    await new CodexAdapter(spawn).runHeadless({ cwd: '/wt/a', prompt: 'go', env });
+
+    const list = spawned(spawn).find((call) => isMcpListCall(call.args));
+    const exec = execSpawn(spawn);
+    expect(list).toBeDefined();
+    // The discovery spawn must see the SAME account as the run: a different
+    // CODEX_HOME would list a different config and disable the wrong servers.
+    expect(list!.command).toBe('/opt/codex-work');
+    expect(list!.command).toBe(exec.command);
+    // Plugins are off for the list only: a plugin server has no config entry,
+    // and an enabled=false override for it fails with "invalid transport".
+    expect(list!.args).toEqual([
+      '--account-flag',
+      '--config',
+      'features.plugins=false',
+      'mcp',
+      'list',
+      '--json',
+    ]);
+    expect(list!.args.slice(0, 1)).toEqual(exec.args.slice(0, 1));
+    expect(list!.cwd).toBe('/wt/a');
+    expect(list!.cwd).toBe(exec.cwd);
+    expect(list!.opts).toMatchObject({
+      isolationEnv: { CODEX_HOME: '/h/work', CODEX_ACCOUNT_ENV: 'yes' },
+      env,
+      timeoutMs: CODEX_MCP_LIST_TIMEOUT_MS,
+    });
+    expect(list!.opts?.isolationEnv).toEqual(exec.opts?.isolationEnv);
+    expect(list!.opts?.env).toEqual(exec.opts?.env);
+  });
+
+  it.each([
+    ['a non-zero exit', { stdout: '', stderr: 'no codex config', exitCode: 2 }],
+    ['a payload that is not JSON', { stdout: 'not json at all', exitCode: 0 }],
+    ['a JSON payload that is not an array', { stdout: '{"name":"userone"}', exitCode: 0 }],
+    ['an entry without a string name', { stdout: '[{"name":42}]', exitCode: 0 }],
+    ['a null entry', { stdout: '[null]', exitCode: 0 }],
+  ])(
+    'falls back to today\'s argv and warns once when the list call gives %s',
+    async (_label, mcpList) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const spawn = vi.fn(fakeSpawn({ stdout: okJsonl, exitCode: 0 }, mcpList));
+      await new CodexAdapter(spawn).runHeadless({
+        cwd: '/wt',
+        prompt: '- inspect',
+        permissionMode: 'bypassPermissions',
+        model: 'custom-model',
+      });
+      expect(execSpawn(spawn).args).toEqual([
+        'exec',
+        '--json',
+        '--skip-git-repo-check',
+        '--config',
+        'mcp_servers={}',
+        '--model',
+        'custom-model',
+        '--ask-for-approval',
+        'never',
+        '--sandbox',
+        'workspace-write',
+        '--',
+        '- inspect',
+      ]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]![0]).toMatch(
+        /^\[agent:codex\] headless MCP isolation incomplete: /,
+      );
+    },
+  );
+
+  it('falls back to today\'s argv when the list spawn rejects', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const spawn: SpawnHeadless = async (_cmd, args) => {
+      if (isMcpListCall(args)) throw new Error('spawn codex ENOENT');
+      return { stdout: okJsonl, stderr: '', exitCode: 0 };
+    };
+    await new CodexAdapter(spawn).runHeadless({ cwd: '/wt', prompt: '- inspect' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toContain('spawn codex ENOENT');
   });
 
   it('threads an effort into a headless run as --config model_reasoning_effort=<value>', async () => {
