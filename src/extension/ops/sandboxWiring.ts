@@ -4,7 +4,7 @@ import { findRemoteStrays, findStrays, removeStrays, describeRemoteStrays } from
 import { NODE_DOCKER_PROCESS } from '../../agent/docker/dockerProcess.js';
 import { NODE_SSH_PROCESS } from '../../agent/ssh/sshProcess.js';
 import { stopSshBridgeForwarder } from '../../agent/ssh/sshBridge.js';
-import { readSshStrays } from '../../agent/ssh/sshStrays.js';
+import { readSshStrays, dropSshStray } from '../../agent/ssh/sshStrays.js';
 import { cleanupForeignRemoteOp, type ForeignPickItem } from './sandboxForeignOps.js';
 import { createSandboxSessionEnder } from './sandboxSessionEnd.js';
 import { readClonedWorktree } from '../../agent/clonedWorktree.js';
@@ -14,12 +14,14 @@ import { STUCK_IDLE_MINUTES } from '../../doctor/stuckCheck.js';
 import { stageBlock } from '../../store/stageBlocks.js';
 import { resumeBlockedStage } from '../../workflow/stageResume.js';
 import { getTicket, listTickets, setSessionId } from '../../store/tickets.js';
-import type { AgentProvider } from '../../manifest/types.js';
-import { backfillGraphPlacement, backfillPlacement, getPlacement, recordPlacement, recordPlacementIfAbsent, GRAPH_RUN_PLACEMENT, type TicketPlacement } from '../../store/placement.js';
+import type { AgentProvider, AgentBackend } from '../../manifest/types.js';
+import { effectiveTicketBackend } from '../../agent/effectiveBackend.js';
+import { clearPlacement, backfillGraphPlacement, backfillPlacement, getPlacement, recordPlacement, recordPlacementIfAbsent, GRAPH_RUN_PLACEMENT, type TicketPlacement } from '../../store/placement.js';
 import { listWorktreesByTicket } from '../../store/dashboard.js';
 import { doneMergedTicketIds, isDoneMerged } from '../../store/doneMerged.js';
 import { listMergeChecksByTicket } from '../../store/mergeChecks.js';
 import type { SbxProcess } from '../../agent/sbx/sbxProcess.js';
+import { NODE_SBX_PROCESS } from '../../agent/sbx/sbxProcess.js';
 import type { DockerProcess } from '../../agent/docker/dockerProcess.js';
 import type { Notify } from './notify.js';
 import { ticketToastLabel } from '../ticketToastLabel.js';
@@ -30,14 +32,20 @@ import type { SandboxInventory } from '../../agent/sandboxInventory.js';
 import { pickTicketSandbox } from '../../agent/sandboxLookup.js';
 import type { QueuedMarker } from '../../agent/bridge/markerFlow.js';
 import { diffSandboxOp } from './sandboxDiffOp.js';
+import { createForgetAvailability } from './forgetAvailability.js';
 import { createShellAvailabilityCache, openSandboxShellOp, sandboxShellAvailability, type ShellTerminalSpec } from './sandboxShellOp.js';
 import { carrySandboxOp } from './sandboxCarryOp.js';
 import { recreateSandboxNoSync, sandboxHasUnsynced } from './sandboxRebaseOps.js';
 import { runSandboxReconcile } from './bootSweeps.js';
 import { sshPlacementTarget } from './sshPlacementOps.js';
+import { sshBridgeWorkspace } from './sshBridgeOps.js';
 import { repairHostSessions } from './hostSessionRepair.js';
+import { confirmRemoteTrust } from './sshTrustOps.js';
+import { returningStraysOp } from './sshStrayReturnOps.js';
+import { dropPendingStop } from '../../agent/ssh/sshPending.js';
+import { remoteConfirmDetail, remoteConfirmMessage } from '../../agent/ssh/remoteTrust.js';
 import {
-  sandboxKindOfCore, cleanupOrphansOp, depsForListedBox, listingFailedFor, idleSandboxes, inventoryOf, onDoneOp, removeDoneMergedSandboxes, removeSandboxGuarded, stopSandboxOp, switchProviderOp, type BackendKind, type Choose, type SandboxLifecycleDeps,
+  sandboxKindOfCore, cleanupOrphansOp, depsForListedBox, listingFailedFor, idleSandboxes, inventoryOf, onDoneOp, removeDoneMergedSandboxes, removeSandboxGuarded, stopSandboxOp, switchProviderOp, forgetRemoteWorkspaceOp, newForgetProbeMemory, type BackendKind, type Choose, type SandboxLifecycleDeps,
 } from './sandboxLifecycleOps.js';
 
 export interface SandboxWiringInput {
@@ -96,6 +104,12 @@ export interface SandboxWiringInput {
   readonly redrive?: (ticketId: number) => void;
   /** What the ssh runner of a recorded `ssh` placement needs (D826); absent = such a ticket's steps refuse. */
   readonly sshRunner?: SshRunnerDeps;
+  /** True while the stage driver runs a round for the ticket: Forget refuses under it (D830). */
+  readonly driverRunning?: (ticketId: number) => boolean;
+  /** The backend the next launch of the ticket will use, for the Forget notice (D830 step 5e). */
+  readonly effectiveBackendOf?: (ticketId: number) => string;
+  /** The project's configured backend for a core (`backendForCore(agentBackends, core)`), for that notice. */
+  readonly projectBackendOf?: (core: string | null) => AgentBackend | undefined;
 }
 
 /** arch:AC-32 lifecycle bindings for `extension.ts`: only with a sandbox backend, only this window's tickets. */
@@ -106,6 +120,8 @@ export function makeSandboxWiring(w: SandboxWiringInput) {
   /** Tickets whose last refused sync was a host rewrite (rebase/amend): the only ones offered "Carry sandbox commits". */
   const rewrittenTickets = new Set<number>();
   const onRewritten = (id: number, rewritten: boolean): void => { if (rewritten) rewrittenTickets.add(id); else rewrittenTickets.delete(id); };
+  /** The two-unreachable-probe history of the Forget rule (D830): in memory, per window. */
+  const forgetProbeMemory = newForgetProbeMemory();
   /** A recorded conflict's base branch: the refresh bundle carries it while the conflict is open (arch:AC-39). */
   const conflictBaseRef = (ticketId: number): string | null => {
     const worktrees = listWorktreesByTicket(w.store, ticketId);
@@ -205,7 +221,8 @@ export function makeSandboxWiring(w: SandboxWiringInput) {
     const def = ssh.remotes()?.[target.remote];
     if (def === undefined) return false;
     return readSshStrays(ssh.globalStorageDir, w.info)
-      .some((s) => s.remote === target.remote && s.path === `${def.remoteDir}/${target.sandboxName}`);
+      .some((s) => s.remote === target.remote
+        && (s.path === sshBridgeWorkspace(def, target.sandboxName) || s.path === target.sandboxName));
   };
   const clearSession = (id: number): void => setSessionId(w.store, id, null, null);
   const liveTickets = () => {
@@ -252,6 +269,11 @@ export function makeSandboxWiring(w: SandboxWiringInput) {
       return sandboxShellAvailability({ notify: w.notify, projectRoot, ...(w.proc ? { proc: w.proc } : {}), ...(w.dockerProc ? { dockerProc: w.dockerProc } : {}), ...syncTrack }, t);
     },
     onChange: (ticketId) => w.onShellChange?.(ticketId),
+  });
+  /** The dashboard's sync reader of the two-unreachable-probe Forget case (D830 step 6): shares `forgetProbeMemory` with the palette op. */
+  const forgetReader = createForgetAvailability({
+    memory: forgetProbeMemory, sshRunner: w.sshRunner, placementOf, projectRoot: w.projectRoot, worktreeOf,
+    onChange: (ticketId) => w.onShellChange?.(ticketId), ...(w.debug ? { debug: w.debug } : {}), ...(w.now ? { now: w.now } : {}),
   });
   /**
    * A palette command has no ticket argument: choose one of THIS project's tickets that has a
@@ -438,6 +460,7 @@ export function makeSandboxWiring(w: SandboxWiringInput) {
     isRewritten: (ticketId: number): boolean => rewrittenTickets.has(ticketId),
     /** Dashboard state: whether "Open shell in sandbox" applies now (cached; a stale value refreshes in the background). */
     shellAvailability: (ticketId: number) => shellCache.read(ticketId),
+    forgetAvailability: (ticketId: number) => forgetReader.read(ticketId),
     /** Dashboard "Open shell in sandbox": a terminal with a shell inside the RUNNING sandbox; the agent session is untouched. */
     shell: async (ticketId: number): Promise<void> => {
       const openTerminal = w.openTerminal;
@@ -513,10 +536,82 @@ export function makeSandboxWiring(w: SandboxWiringInput) {
       }
       await disposeSandboxOp({ notify: w.notify, bridges: w.bridges(), projectRoot, ...placementTrack, ...(w.proc ? { proc: w.proc } : {}), ...(w.dockerProc ? { dockerProc: w.dockerProc } : {}) }, t);
     },
+    /**
+     * D830: "Forget remote workspace", the ONE manual exit of an unusable remote
+     * placement. The allow rule and the modal live in `forgetRemoteWorkspaceOp`;
+     * this binding supplies the window seams (store, bridges, tunnels, trust).
+     */
+    forgetRemoteWorkspace: async (ticketId: number): Promise<void> => {
+      const { d, t } = await manualDeps(ticketId);
+      const ssh = w.sshRunner;
+      await forgetRemoteWorkspaceOp({
+        ...d,
+        ...syncTrack,
+        forget: {
+          remotes: () => ssh?.remotes(),
+          trustDir: () => ssh?.globalStorageDir,
+          roundRunning: (id) => w.driverRunning?.(id) === true,
+          clearPlacement: (id) => clearPlacement(w.store, id),
+          clearSession: (id) => setSessionId(w.store, id, null, null),
+          stopBridgeForwarder: (id) => stopSshBridgeForwarder(id),
+          closeTunnels: async (remote, sandboxName, id) => {
+            await ssh?.tunnels?.closeSandbox(sandboxName);
+            await ssh?.tunnels?.releaseTicket(remote, id);
+          },
+          dropPendingStop: ssh === undefined ? undefined : (id, name) => dropPendingStop(ssh.globalStorageDir, { ticketId: id, sandboxName: name }, w.debug),
+          confirmRemote: ssh === undefined ? undefined : async (name, def) => {
+            await confirmRemoteTrust({
+              storageDir: ssh.globalStorageDir,
+              confirm: async (message, detail) => (await w.choose(`${message}\n${detail}`, ['Allow'])) === 'Allow',
+              warn: (m) => w.notify.warn(m),
+            }, { name, def });
+          },
+          effectiveBackend: (id) => w.effectiveBackendOf?.(id) ?? (() => {
+            const ticket = getTicket(w.store, id);
+            const core = ticket.sessionProvider ?? ticket.agentProvider ?? 'claude';
+            return effectiveTicketBackend(core, w.projectBackendOf?.(core), ticket.agentBackend, w.sshRunner?.remotes()).backend;
+          })(),
+          probeMemory: forgetProbeMemory,
+        },
+      }, t);
+    },
+    /**
+     * D830 step 5d: the window-open return check. ONE notification per ticket whose
+     * forgotten remote workspace is back; undeclared or unreachable remotes keep
+     * their record (the doctor lists them).
+     */
+    returningStrays: (): Promise<number> => returningStraysOp({
+      projectRoot: w.projectRoot() ?? '',
+      trustDir: w.sshRunner?.globalStorageDir ?? '',
+      remotes: () => w.sshRunner?.remotes(),
+      installId: () => w.sshRunner?.installId(),
+      ssh: w.sshRunner?.ssh ?? NODE_SSH_PROCESS,
+      host: w.sshRunner?.host ?? NODE_SBX_PROCESS,
+      ...(w.sshRunner?.controlDir === undefined ? {} : { controlDir: w.sshRunner.controlDir }),
+      ...(w.sshRunner === undefined ? {} : { sshRunnerDeps: w.sshRunner }),
+      choose: w.choose,
+      notify: w.notify,
+      liveWorkspaceNames: () => {
+        const rows = w.store.db.prepare('SELECT placement_sandbox FROM tickets WHERE placement_backend = ?').all('ssh') as { placement_sandbox: string | null }[];
+        return rows.flatMap((r) => (r.placement_sandbox === null ? [] : [r.placement_sandbox]));
+      },
+      hostWorktreeOf: worktreeOf,
+      ...(w.debug === undefined ? {} : { debug: w.debug }),
+      ...(w.now === undefined ? {} : { now: w.now }),
+    }),
     /** Launch records where the ticket runs, with its core, in one write; only the controlling window writes (AC-37). */
     recordLaunchPlacement: (ticketId: number, placement: TicketPlacement, sessionProvider: AgentProvider | null): boolean => {
       if (!controls(ticketId)) return false;
       recordPlacement(w.store, ticketId, placement, sessionProvider);
+      // D830: a new placement for the same <remote>/<name> adopts the workspace, so its open
+      // stray record must not mark it deletable. Best effort: the record is only an affordance.
+      const target = sshPlacementTarget(placement);
+      const ssh = w.sshRunner;
+      if (target === undefined || ssh === undefined) return true;
+      const def = ssh.remotes()?.[target.remote];
+      if (def !== undefined) {
+        void dropSshStray(ssh.globalStorageDir, { remote: target.remote, path: sshBridgeWorkspace(def, target.sandboxName) }, w.debug);
+      }
       return true;
     },
     /** A graph run starts: its node sessions run in the host worktree (D170), so record host when the ticket has none (T1286, AC-37). */

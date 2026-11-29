@@ -14,6 +14,8 @@ import {
   ticketIdFromTerminalEnv,
   type TerminalHost,
   type FakeTerminal,
+  type SessionCloseInfo,
+  sessionCloseReasonOf,
   type LaunchPreparedInfo,
   type RestoredSession,
 } from './session.js';
@@ -119,11 +121,11 @@ function fakeHost(
           if (delayClose) {
             pendingCloseEvents.push(() => {
               closeDelivered.add(term);
-              term.disposeHandler?.();
+              term.disposeHandler?.({});
             });
           } else {
             closeDelivered.add(term);
-            term.disposeHandler();
+            term.disposeHandler({});
           }
         },
         onDidClose: (h) => (term.disposeHandler = h),
@@ -156,7 +158,7 @@ function fakeHost(
 /** Close a fake terminal as if the underlying process exited with `exitCode`. */
 function closeWithExitCode(terminal: FakeTerminal, exitCode: number | undefined): void {
   terminal.disposed = true;
-  terminal.disposeHandler?.(exitCode);
+  terminal.disposeHandler?.(exitCode === undefined ? {} : { code: exitCode });
 }
 
 function fakeRestored(
@@ -167,7 +169,7 @@ function fakeRestored(
     sent: string[];
     sentNewLine: Array<boolean | undefined>;
     disposed: boolean;
-    disposeHandler?: (exitCode?: number) => void;
+    disposeHandler?: (info: SessionCloseInfo) => void;
   };
 } {
   const terminal = {
@@ -175,7 +177,7 @@ function fakeRestored(
     sent: [] as string[],
     sentNewLine: [] as Array<boolean | undefined>,
     disposed: false,
-    disposeHandler: undefined as ((exitCode?: number) => void) | undefined,
+    disposeHandler: undefined as ((info: SessionCloseInfo) => void) | undefined,
     show: () => terminal.shown++,
     sendText: (text: string, addNewLine?: boolean) => {
       terminal.sent.push(text);
@@ -183,9 +185,9 @@ function fakeRestored(
     },
     dispose: () => {
       terminal.disposed = true;
-      terminal.disposeHandler?.();
+      terminal.disposeHandler?.({});
     },
-    onDidClose: (handler: (exitCode?: number) => void) => (terminal.disposeHandler = handler),
+    onDidClose: (handler: (info: SessionCloseInfo) => void) => (terminal.disposeHandler = handler),
   };
   return { ticketId, terminal };
 }
@@ -462,7 +464,7 @@ describe('SessionManager', () => {
         ...cli,
         resolveRunner: () => Promise.resolve({ runner, line: 'sbx (karst-ab12cd34-7-claude)' }),
       });
-      terminals[0]!.disposeHandler?.(1);
+      terminals[0]!.disposeHandler?.({ code: 1 });
 
       expect(mgr.isLive(7)).toBe(false);
       expect(dispose).not.toHaveBeenCalled();
@@ -1800,7 +1802,7 @@ describe('SessionManager', () => {
     );
 
     mgr.reconcileRestoredSessions(() => 'resume');
-    restored.terminal.disposeHandler?.(1);
+    restored.terminal.disposeHandler?.({ code: 1 });
 
     expect(failedResumes).toEqual([]);
   });
@@ -2108,5 +2110,152 @@ describe('ticketIdFromTerminalEnv', () => {
     for (const raw of ['', '0', '-1', '1.5', ' 1', '1abc', 'abc']) {
       expect(ticketIdFromTerminalEnv({ [KARST_TICKET_ENV]: raw })).toBeUndefined();
     }
+  });
+});
+
+describe('sessionCloseReasonOf', () => {
+  it.each<[number | undefined, string]>([
+    [0, 'unknown'],
+    [1, 'shutdown'],
+    [2, 'process'],
+    [3, 'user'],
+    [4, 'extension'],
+    [undefined, 'unknown'],
+    [99, 'unknown'],
+  ])('maps %s to %s', (reason, expected) => {
+    expect(sessionCloseReasonOf(reason)).toBe(expected);
+  });
+});
+
+describe('close hooks (D830)', () => {
+  const channelFor = () => ({ endpointUrl: 'http://127.0.0.1:4567/hooks', configDir: '/runtime' });
+  const sshRunner = (stop: () => Promise<'stopped' | 'failed' | 'untrusted'>): SessionRunner => ({
+    kind: 'ssh',
+    enforcesSandbox: false,
+    placeInteractive: () => ({ cwd: '/wt/a', shellPath: 'ssh', shellArgs: [], env: {} }),
+    stopRemoteSession: stop,
+  });
+
+  it('runs cleanupOwned first, then every hook with the close info', () => {
+    const { adapter } = fakeAdapter();
+    const { host, terminals } = fakeHost();
+    const order: string[] = [];
+    const cleanup = vi.fn(() => order.push('cleanup'));
+    const mgr = new DefaultedSessionManager(host, channelFor, undefined, cleanup);
+    mgr.openSession(adapter, 1, '/wt/a');
+    mgr.addCloseHook(1, (info) => order.push(`first:${String(info.reason)}:${String(info.code)}`));
+    mgr.addCloseHook(1, (info) => order.push(`second:${String(info.reason)}:${String(info.code)}`));
+
+    terminals[0]!.disposeHandler?.({ code: 0, reason: 'user' });
+
+    expect(order).toEqual(['cleanup', 'first:user:0', 'second:user:0']);
+  });
+
+  it('a throwing hook warns and does not block the next', () => {
+    const { adapter } = fakeAdapter();
+    const { host, terminals } = fakeHost();
+    const warnings: string[] = [];
+    const mgr = new DefaultedSessionManager(
+      host, channelFor, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      (m) => warnings.push(m),
+    );
+    mgr.openSession(adapter, 1, '/wt/a');
+    const ran = vi.fn();
+    mgr.addCloseHook(1, () => {
+      throw new Error('boom');
+    });
+    mgr.addCloseHook(1, ran);
+
+    terminals[0]!.disposeHandler?.({ reason: 'user' });
+
+    expect(ran).toHaveBeenCalledTimes(1);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/close hook failed: boom/);
+  });
+
+  it('disposeSession passes extension by default and replace when asked', () => {
+    const { adapter } = fakeAdapter();
+    const { host } = fakeHost();
+    const seen: Array<string | undefined> = [];
+    const mgr = new DefaultedSessionManager(host, channelFor);
+    mgr.openSession(adapter, 1, '/wt/a');
+    mgr.openSession(adapter, 2, '/wt/a');
+    mgr.addCloseHook(1, (info) => seen.push(info.reason));
+    mgr.addCloseHook(2, (info) => seen.push(info.reason));
+
+    mgr.disposeSession(1);
+    mgr.disposeSession(2, { reason: 'replace' });
+
+    expect(seen).toEqual(['extension', 'replace']);
+  });
+
+  it('a stale close of a replaced terminal does not run its hooks again', () => {
+    const { adapter } = fakeAdapter();
+    const { host } = fakeHost([], true); // closes are delivered late, like VS Code
+    const hook = vi.fn();
+    const mgr = new DefaultedSessionManager(host, channelFor);
+    mgr.openSession(adapter, 1, '/wt/a');
+    mgr.addCloseHook(1, hook);
+    mgr.disposeSession(1, { reason: 'replace' });
+    mgr.openSession(adapter, 1, '/wt/a');
+
+    host.flushCloseEvents(); // the replaced terminal's delayed close
+
+    expect(hook).toHaveBeenCalledTimes(1);
+    expect(hook).toHaveBeenCalledWith({ reason: 'replace' });
+  });
+
+  it('the ssh launch stops the remote agent on an intended close only', async () => {
+    const { adapter } = fakeAdapter();
+    const { host, terminals } = fakeHost();
+    const stop = vi.fn(async () => 'stopped' as const);
+    const mgr = new DefaultedSessionManager(host, channelFor);
+    await mgr.openSession(adapter, 1, '/wt/a', undefined, undefined, undefined, undefined, undefined, undefined, [], {
+      resolveRunner: () => Promise.resolve({ runner: sshRunner(stop), line: 'ssh (devbox)' }),
+    });
+
+    // A tmux detach / process exit keeps the remote agent.
+    terminals[0]!.disposeHandler?.({ code: 0, reason: 'process' });
+    expect(stop).not.toHaveBeenCalled();
+
+    // A replace close keeps it too: the launch that follows kills and recreates it.
+    await mgr.openSession(adapter, 2, '/wt/a', undefined, undefined, undefined, undefined, undefined, undefined, [], {
+      resolveRunner: () => Promise.resolve({ runner: sshRunner(stop), line: 'ssh (devbox)' }),
+    });
+    mgr.disposeSession(2, { reason: 'replace' });
+    expect(stop).not.toHaveBeenCalled();
+
+    // An intended close stops it.
+    await mgr.openSession(adapter, 3, '/wt/a', undefined, undefined, undefined, undefined, undefined, undefined, [], {
+      resolveRunner: () => Promise.resolve({ runner: sshRunner(stop), line: 'ssh (devbox)' }),
+    });
+    terminals[2]!.disposeHandler?.({ reason: 'extension' });
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('an unknown close reason warns with the ticket and keeps the agent', async () => {
+    const { adapter } = fakeAdapter();
+    const { host, terminals } = fakeHost();
+    const warnings: string[] = [];
+    const stop = vi.fn(async () => 'stopped' as const);
+    const mgr = new DefaultedSessionManager(
+      host, channelFor, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      (m) => warnings.push(m),
+    );
+    await mgr.openSession(adapter, 7, '/wt/a', undefined, undefined, undefined, undefined, undefined, undefined, [], {
+      cliEntry: '/ext/dist/cli/main.js', dbPath: '/g/karst.db',
+      resolveRunner: () => Promise.resolve({ runner: sshRunner(stop), line: 'ssh (devbox)' }),
+    });
+
+    terminals[0]!.disposeHandler?.({ reason: 'unknown' });
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(warnings.join('\n')).toMatch(/ticket 7.*unknown/);
+  });
+
+  it('addCloseHook returns false for a ticket with no live terminal', () => {
+    const { host } = fakeHost();
+    const mgr = new DefaultedSessionManager(host, channelFor);
+    expect(mgr.addCloseHook(9, () => undefined)).toBe(false);
   });
 });

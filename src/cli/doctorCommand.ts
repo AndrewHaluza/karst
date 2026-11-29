@@ -48,9 +48,10 @@ import {
   type RemoteWorkspaceProbe,
 } from '../agent/backendProbe.js';
 import { doneMergedTicketIds } from '../store/doneMerged.js';
-import { checkForgottenRemoteWorkspaces, checkSandboxOrphans } from '../doctor/sandboxOrphanCheck.js';
+import { checkForgottenRemoteWorkspaces, checkSandboxOrphans, type ForgottenRemoteWorkspace } from '../doctor/sandboxOrphanCheck.js';
 import { listProjectSandboxes, type ProjectSandbox, type SandboxInventory } from '../agent/sandboxInventory.js';
-import { readExistingInstallId } from '../agent/ssh/sshNames.js';
+import { readExistingInstallId, sshProjectPrefix } from '../agent/ssh/sshNames.js';
+import { readSshStrays } from '../agent/ssh/sshStrays.js';
 import { NODE_SBX_PROCESS } from '../agent/sbx/sbxProcess.js';
 import { NODE_DOCKER_PROCESS } from '../agent/docker/dockerProcess.js';
 import { SSH_CORES, type SshCore } from '../agent/sandboxCores.js';
@@ -206,14 +207,43 @@ const listSandboxesNode: ListSandboxes = async (projectRoot, ctx) => {
   });
 };
 
+/**
+ * The `ssh-strays.json` records of THIS project (the ssh name prefix of this
+ * manifest and install), read from the file only. The doctor lists them even
+ * when the remote is undeclared, unconfirmed or does not answer, because the
+ * remote listing then shows nothing (D830). No install id: no ssh name exists.
+ */
+export async function recordedProjectStrays(globalStorageDir: string, projectRoot: string): Promise<ForgottenRemoteWorkspace[]> {
+  const installId = await readExistingInstallId(globalStorageDir);
+  if (installId === undefined) return [];
+  const prefix = `${sshProjectPrefix(projectRoot, installId)}-`;
+  return readSshStrays(globalStorageDir).flatMap((r) => {
+    const name = r.path.slice(r.path.lastIndexOf('/') + 1);
+    return name.startsWith(prefix) ? [{ name, ticketId: r.ticketId, remote: r.remote }] : [];
+  });
+}
+
 /** Orphans: this project's sandboxes whose ticket is not live (arch:AC-32), and the forgotten ssh strays apart. Only with a sandbox backend. */
-async function sandboxOrphanChecks(store: Store, manifestPath: string | undefined, manifest: Manifest | undefined, list: () => Promise<SandboxInventory>): Promise<DoctorCheck[]> {
+async function sandboxOrphanChecks(
+  store: Store, manifestPath: string | undefined, manifest: Manifest | undefined,
+  list: () => Promise<SandboxInventory>, recorded: (projectRoot: string) => Promise<readonly ForgottenRemoteWorkspace[]>,
+): Promise<DoctorCheck[]> {
   if (manifestPath === undefined || manifest?.agentBackends === undefined) return [];
   const merged = doneMergedTicketIds(store);
   const live = new Set((store.db.prepare('SELECT id FROM tickets WHERE archived_at IS NULL').all() as { id: number }[]).map((r) => r.id).filter((id) => !merged.has(id)));
   const inv = await list();
   // A forgotten stray is never an orphan: the cleanup command skips it, so it gets its own line (D830).
-  const strays = inv.sandboxes.flatMap((s) => (s.stray === true && s.remote !== undefined ? [{ name: s.name, ticketId: s.ticketId, remote: s.remote }] : []));
+  const listed = inv.sandboxes.flatMap((s) => (s.stray === true && s.remote !== undefined ? [{ name: s.name, ticketId: s.ticketId, remote: s.remote }] : []));
+  // A record whose remote did not list (undeclared, unconfirmed, unreachable) is still a stray.
+  const key = (s: ForgottenRemoteWorkspace): string => `${s.remote}/${s.name}`;
+  const seen = new Set<string>();
+  // The listing first (its ticket id is live), then each record once: a record may name the path or only the sandbox.
+  const strays: ForgottenRemoteWorkspace[] = [];
+  for (const s of [...listed, ...(await recorded(manifestPath))]) {
+    if (seen.has(key(s))) continue;
+    seen.add(key(s));
+    strays.push(s);
+  }
   return [
     ...checkSandboxOrphans(inv.sandboxes.filter((s) => s.stray !== true && !live.has(s.ticketId))),
     ...checkForgottenRemoteWorkspaces(strays),
@@ -440,7 +470,7 @@ function collector(store: Store, dbPath: string, manifest: Manifest | undefined,
           : probes.storageUsage(dirname(dbPath));
       out.push(checkStorage(usage));
       out.push(...checkStuckTickets(stuckProbes(store, nowMs)));
-      out.push(...(await sandboxOrphanChecks(store, io.manifestPath, manifest, list)));
+      out.push(...(await sandboxOrphanChecks(store, io.manifestPath, manifest, list, (root) => recordedProjectStrays(io.globalStorageDir, root))));
       out.push(...(await sandboxBackendChecks('state', io.manifestPath, manifest, io, list)));
       out.push(...(await sshRemoteChecks('state', manifest, io, list)));
       out.push(...gitHealthChecks(manifest, io.gitHealth, nowMs));

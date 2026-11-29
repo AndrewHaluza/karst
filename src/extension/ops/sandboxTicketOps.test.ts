@@ -12,7 +12,7 @@ import { openStore } from '../../store/db.js';
 import { createTicket, updateTicketFields } from '../../store/tickets.js';
 import type { TicketPlacement } from '../../store/placement.js';
 import {
-  reattachTicketSandbox, resolveTicketSandbox, ticketGateProcess, ticketKillContextOf, ticketSandboxContext, ticketSandboxRunner, type TicketSandboxDeps,
+  reattachTicketSandbox, resolveTicketSandbox, ticketGateProcess, ticketKillContextOf, ticketRemoteStopOf, ticketSandboxContext, ticketSandboxRunner, type TicketSandboxDeps,
 } from './sandboxTicketOps.js';
 import { onceByMessage } from './sandboxSetupOp.js';
 import { fakeSshProcess, type FakeSshProcess } from '../../agent/ssh/fakeSshProcess.js';
@@ -326,6 +326,15 @@ describe('scheduleSandboxReattach / withSandboxSpin / createTicketSandboxBinding
     const none = createTicketSandboxBindings({ ...deps(), store, manifest: () => undefined, onError: vi.fn(), bridgeRoot: () => undefined });
     expect(none.hostPorts(7)).toEqual([]);
     expect(none.reattach(7)).toBe(false);
+  });
+
+  it('bindings: remoteStopOf gives the stop of a recorded ssh placement only (D830)', async () => {
+    const { createTicketSandboxBindings } = await import('./sandboxTicketOps.js');
+    const store = openStore(':memory:');
+    const placed = createTicketSandboxBindings({ ...deps({ placementOf: () => fakeSshPlacement(7) }), store, manifest: () => undefined, onError: vi.fn(), bridgeRoot: () => undefined });
+    expect(await placed.remoteStopOf(7)!()).toBe('untrusted');
+    const host = createTicketSandboxBindings({ ...deps({ placementOf: () => null }), store, manifest: () => undefined, onError: vi.fn(), bridgeRoot: () => undefined });
+    expect(host.remoteStopOf(7)).toBeUndefined();
   });
 
   it('bindings: warn is notify.warn deduped by message, absent without notify', async () => {
@@ -1568,5 +1577,31 @@ describe('a ticket-only ssh override: refusals, listing match and scoping (T1417
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('ticketRemoteStopOf (D830, an adopted session)', () => {
+  it('is undefined without a recorded ssh placement', () => {
+    expect(ticketRemoteStopOf(deps(), 7)).toBeUndefined();
+    expect(ticketRemoteStopOf(deps({ placementOf: () => null }), 7)).toBeUndefined();
+    expect(ticketRemoteStopOf(deps({ placementOf: () => ({ backend: 'host', core: 'claude', sandboxName: null, reason: null }) }), 7)).toBeUndefined();
+    expect(ticketRemoteStopOf(deps({ placementOf: () => ({ backend: 'sbx', core: 'claude', sandboxName: SBX, reason: null }) }), 7)).toBeUndefined();
+  });
+
+  it('a recorded ssh placement stops the remote tmux session; without the ssh deps it never runs', async () => {
+    const ssh = fakeSshProcess();
+    const stop = ticketRemoteStopOf(deps({ placementOf: () => fakeSshPlacement(7), worktreeOf: () => '/wt', sshRunner: fakeSshRunnerDeps(ssh) }), 7);
+    expect(stop).toBeDefined();
+    expect(await stop!()).toBe('stopped');
+    expect(ssh.calls.some((c) => (c.args.at(-1) ?? '').includes('karst-ssh-remote-stop'))).toBe(true);
+
+    const blocked = ticketRemoteStopOf(deps({ placementOf: () => fakeSshPlacement(7) }), 7);
+    expect(await blocked!()).toBe('untrusted');
+  });
+
+  it('a trusted mode: docker placement has no close stop', () => {
+    const ssh = fakeSshProcess();
+    expect(ticketRemoteStopOf(deps({ placementOf: () => fakeSshPlacement(7, 'opencode'), worktreeOf: () => '/wt', sshRunner: fakeSshDockerRunnerDeps(ssh) }), 7)).toBeUndefined();
+    expect(ssh.calls).toEqual([]);
   });
 });

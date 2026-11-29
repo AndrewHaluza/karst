@@ -7,8 +7,11 @@ import { bridgePaths } from '../bridge/bridgeDir.js';
 import { dockerNames } from '../docker/dockerNames.js';
 import { fakeSbxProcess } from '../sbx/fakeSbxProcess.js';
 import { MARKER_EMIT } from '../hookBridge.js';
+import type { ProcessOutcome } from '../../workflow/gates/run.js';
 import { fakeSshProcess } from './fakeSshProcess.js';
 import { recordRemoteTrust } from './remoteTrust.js';
+import { sshGateKey } from './sshGateRegistry.js';
+import { addKillPending, hasKillPending, readSshPending } from './sshPending.js';
 import { fakeTunnels, type FakeTunnels } from './fakeTunnels.js';
 import {
   SSH_DOCKER_HOST_SERVICES_ERROR,
@@ -112,6 +115,10 @@ describe('sshDockerMountRoot', () => {
 });
 
 describe('createSshDockerSessionRunner: identity', () => {
+  it('has no stopRemoteSession: docker mode has no tmux session to kill (D830)', () => {
+    expect(makeRunner().stopRemoteSession).toBeUndefined();
+  });
+
   it.each([
     ['opencode', NAMES],
     ['opencode2', NAMES2],
@@ -469,5 +476,55 @@ describe('createSshDockerSessionRunner: attachments and logs (D556 edit 5)', () 
     expect(mirrors).toHaveLength(2);
     expect(mirrors.join('\n')).toContain(`/srv/karst/${CONTAINER}/bridge/7/attachments/a.txt`);
     expect(mirrors.join('\n')).toContain(`/srv/karst/${CONTAINER}/bridge/7/logs/gate.log`);
+  });
+});
+
+describe('createSshDockerSessionRunner: kill-pending (D830, part C)', () => {
+  const gateReady = { 'State.Running': { stdout: 'true\n' }, 'karst-ssh-gate-exit': { stdout: `${RUN_ID}:0\n` } };
+  const tempDir = (): string => mkdtempSync(join(tmpdir(), 'karst-ssh-docker-pending-'));
+  const KEY = sshGateKey('devbox', NAMES.container);
+
+  it('records a kill-pending mark when the abort/end-of-gate docker exec kill cannot reach the remote', async () => {
+    const dir = tempDir();
+    const ssh = fakeSshProcess({ ...gateReady, 'karst-kill': { code: 255, transport: true, stderr: 'connection refused' } });
+    const runner = makeRunner({
+      ssh, trustDir: dir,
+      gateProcess: async (): Promise<ProcessOutcome> => ({ kind: 'completed', exitCode: 0, output: '' }),
+    });
+    await expect(runner.runGate!('npm', ['test'], HOST)).resolves.toMatchObject({ kind: 'completed', exitCode: 0 });
+    expect(hasKillPending(readSshPending(dir), KEY)).toBe(true);
+  });
+
+  it('a successful kill records nothing', async () => {
+    const dir = tempDir();
+    const ssh = fakeSshProcess(gateReady);
+    const runner = makeRunner({
+      ssh, trustDir: dir,
+      gateProcess: async (): Promise<ProcessOutcome> => ({ kind: 'completed', exitCode: 0, output: '' }),
+    });
+    await runner.runGate!('npm', ['test'], HOST);
+    expect(hasKillPending(readSshPending(dir), KEY)).toBe(false);
+  });
+
+  it('the next gate retries the mark first, so the retry runs before the gate script', async () => {
+    const dir = tempDir();
+    await addKillPending(dir, KEY);
+    const ssh = fakeSshProcess({ ...gateReady, 'karst-ssh-docker-kill-retry': { code: 0 } });
+    const order: string[] = [];
+    const watched: Ssh = { ...ssh, run: (args, opts) => {
+      if (sshScriptOf(args).includes('karst-ssh-docker-kill-retry')) order.push('retry');
+      return ssh.run(args, opts);
+    } };
+    const runner = makeRunner({
+      ssh: watched, trustDir: dir,
+      gateProcess: async (_command, args): Promise<ProcessOutcome> => {
+        order.push('gate');
+        expect(sshScriptOf(args).startsWith('# karst-ssh-docker-gate')).toBe(true);
+        return { kind: 'completed', exitCode: 0, output: '' };
+      },
+    });
+    await expect(runner.runGate!('npm', ['test'], HOST)).resolves.toMatchObject({ exitCode: 0 });
+    expect(order).toEqual(['retry', 'gate']);
+    expect(hasKillPending(readSshPending(dir), KEY)).toBe(false);
   });
 });

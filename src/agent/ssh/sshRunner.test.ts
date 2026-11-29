@@ -15,6 +15,7 @@ import { createSshSessionRunner, interactiveScript, type SshRunnerOptions } from
 import { disposeTarget } from './sshDisposeGuard.js';
 import { gateScript } from './sshGateScript.js';
 import { fakeTunnels } from './fakeTunnels.js';
+import { addPendingStop, hasPendingStop, readSshPending } from './sshPending.js';
 
 const REMOTE: RemoteDef = { host: 'vm.example.com', user: 'karst', mode: 'direct', remoteDir: '/srv/karst' };
 const PREFIX = 'karst-0123abcd';
@@ -307,6 +308,46 @@ describe('dispose guard', () => {
     const out = await runner(ssh, { projectPrefix: 'karst-ffffffff' }).dispose!({ hostWorktreePath: WT, branch: 'b' } as never);
     expect(out.ok).toBe(false);
     expect(ssh.calls.some((c) => scriptOf(c.args).includes('rm -rf'))).toBe(false);
+    expect(ssh.stdinCalls).toEqual([]);
+  });
+
+  it('after a direct-mode removal, drops the remote folder-trust entry of its own repo (D830, part D)', async () => {
+    const ssh = fakeSshProcess();
+    const out = await runner(ssh).dispose!({ hostWorktreePath: WT, branch: 'b' } as never);
+    expect(out.ok).toBe(true);
+    const trust = ssh.stdinCalls.find((c) => c.args.join(' ').includes('node -'))!;
+    const script = trust.stdin.toString('utf8');
+    expect(script).toContain(REPO);
+    expect(script).toContain('.claude.json');
+    expect(script).toContain('config.toml');
+    expect(script).toContain(`delete projects[key]`);
+    // The path is stdin content, never argv content.
+    expect(trust.args.join(' ')).not.toContain(REPO);
+  });
+
+  it('a failed trust removal WARNs and the dispose still succeeds', async () => {
+    const warnings: string[] = [];
+    // The dispose rm passes; the removal program exits 1.
+    const ssh = fakeSshProcess({ 'node -': { code: 1, stderr: '' } });
+    const out = await runner(ssh, { warn: (m) => warnings.push(m) }).dispose!({ hostWorktreePath: WT, branch: 'b' } as never);
+    expect(out.ok).toBe(true);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('folder trust entry');
+    expect(warnings[0]).toContain('the workspace removal continues');
+  });
+
+  it('a failed rm keeps the trust record and runs no removal program', async () => {
+    const ssh = fakeSshProcess({ '# karst-ssh-dispose': { code: 1, stderr: 'rm: permission denied' } });
+    const out = await runner(ssh).dispose!({ hostWorktreePath: WT, branch: 'b' } as never);
+    expect(out.ok).toBe(false);
+    expect(ssh.stdinCalls).toEqual([]);
+  });
+
+  it('mode: docker has no direct trust file: the dispose runs no removal program', async () => {
+    const ssh = fakeSshProcess();
+    const out = await runner(ssh, { remote: { ...REMOTE, mode: 'docker' } }).dispose!({ hostWorktreePath: WT, branch: 'b' } as never);
+    expect(out.ok).toBe(true);
+    expect(ssh.stdinCalls).toEqual([]);
   });
 });
 
@@ -385,7 +426,51 @@ describe('SPEC coverage: args, env keys, services, two instances', () => {
     const [a, b] = await Promise.all([r.runGate!('true', [], WT), r.runGate!('false', [], WT)]);
     expect(a).toMatchObject({ exitCode: 0 });
     expect(b).toMatchObject({ exitCode: 1 });
+    const sweeps = ssh.calls.map((c) => scriptOf(c.args)).filter((s) => s.startsWith('# karst-ssh-gate-sweep'));
+    expect(sweeps).toHaveLength(2);
+    // D830: each gate sweeps FIRST (before its own run id is added), so a start
+    // beside a live gate is impossible and neither lane is killed.
+    for (const sw of sweeps) expect(sw).toContain('set --');
     expect(ssh.calls.some((c) => scriptOf(c.args).startsWith('# karst-ssh-gate-kill'))).toBe(false);
+  });
+
+  it('the pre-gate sweep runs BEFORE the run id is added, so it cannot kill its own gate', async () => {
+    const registry = createSshGateRegistry();
+    let liveAtSweep: readonly string[] = ['unset'];
+    const ssh = fakeSshProcess();
+    ssh.run = (args, opts) => {
+      if (scriptOf(args).startsWith('# karst-ssh-gate-sweep')) liveAtSweep = [...registry.live(sshGateKey('devbox', NAME))];
+      return Promise.resolve({ code: 0, stdout: `${RUN_ID}:0`, stdoutBuffer: Buffer.from(''), stderr: '' });
+    };
+    await runner(ssh, { registry, gateProcess: gate(completed(0)) }).runGate!('true', [], WT);
+    expect(liveAtSweep).toEqual([]);
+  });
+
+  it('an unreachable remote at the sweep BLOCKS the gate with no verdict and starts nothing', async () => {
+    const g = gate(completed(0));
+    const ssh = fakeSshProcess({ '# karst-ssh-gate-sweep': { code: 255, transport: true, stderr: 'connection timed out' } });
+    const out = await runner(ssh, { gateProcess: g }).runGate!('npx', ['vitest'], WT);
+    expect(out).toMatchObject({ kind: 'spawnFailed', message: `ssh remote devbox unreachable: earlier gate may still run` });
+    expect(g.seen).toHaveLength(0);
+    expect(ssh.calls.some((c) => scriptOf(c.args).startsWith('# karst-ssh-gate-exit'))).toBe(false);
+  });
+
+  it('a sweep that could not kill an orphan REFUSES the gate: earlier gate may still run', async () => {
+    const g = gate(completed(0));
+    const ssh = fakeSshProcess({ '# karst-ssh-gate-sweep': { code: 1, stderr: 'ssh gate: an earlier gate group is still alive after KILL' } });
+    const out = await runner(ssh, { gateProcess: g }).runGate!('npx', ['vitest'], WT);
+    expect(out).toMatchObject({ kind: 'spawnFailed', message: `ssh remote devbox: earlier gate may still run` });
+    expect(g.seen).toHaveLength(0);
+  });
+
+  it('the sweep runs with the TERM grace, so a failed abort kill is retried by the next gate', async () => {
+    const g = gate(completed(0));
+    const ssh = fakeSshProcess(exitAnswer({ stdout: `${RUN_ID}:0` }));
+    await runner(ssh, { gateProcess: g, killGraceSeconds: 3 }).runGate!('npx', ['vitest'], WT);
+    const sweep = ssh.calls.map((c) => scriptOf(c.args)).find((s) => s.startsWith('# karst-ssh-gate-sweep'))!;
+    expect(sweep).toContain('kill -TERM "-$p"');
+    expect(sweep).toContain(`while alive && [ "$i" -lt 3 ]`);
+    expect(sweep.indexOf('kill -TERM "-$p"')).toBeLessThan(sweep.indexOf('kill -KILL "-$p"'));
   });
 
   it('two runner instances: stop on the second kills the live gate of the first; the sweep never kills it', async () => {
@@ -398,7 +483,7 @@ describe('SPEC coverage: args, env keys, services, two instances', () => {
     await Promise.resolve();
     const second = runner(ssh, { registry, newRunId: () => 'ffffffffffffffff' });
     await second.prepareInteractive!(spec({ reattach: true }));
-    const sweep = ssh.calls.map((c) => scriptOf(c.args)).find((s) => s.startsWith('# karst-ssh-gate-sweep'))!;
+    const sweep = ssh.calls.map((c) => scriptOf(c.args)).filter((s) => s.startsWith('# karst-ssh-gate-sweep')).at(-1)!;
     expect(sweep).toContain(`set -- '${RUN_ID}'`);
     await second.stop!();
     const kill = ssh.calls.map((c) => scriptOf(c.args)).find((s) => s.startsWith('# karst-ssh-gate-kill'))!;
@@ -522,5 +607,105 @@ describe('transcripts and mirrors (D556 edit 5)', () => {
     await expect(runner(ssh, { trustDir: temp('karst-ssh-runner-untrusted-') })
       .prepareInteractive!(spec({ bridgeDir: hostBridgeWithMirrors() }))).rejects.toThrow(/not confirmed/);
     expect(mirrorScripts(ssh)).toEqual([]);
+  });
+});
+
+describe('stopRemoteSession (D830)', () => {
+  const tempDir = (prefix: string): string => mkdtempSync(join(tmpdir(), prefix));
+  const confirmedTrust = async (): Promise<string> => {
+    const dir = tempDir('karst-ssh-stop-trust-');
+    await recordRemoteTrust(dir, 'devbox', REMOTE);
+    return dir;
+  };
+  const ENTRY = { ticketId: 7, sandboxName: NAME };
+  const REMOTE_STOP = '# karst-ssh-remote-stop';
+  const stopScripts = (ssh: Ssh): string[] =>
+    ssh.calls.map((c) => scriptOf(c.args)).filter((s) => s.startsWith(REMOTE_STOP));
+
+  it('kills the exact tmux session in one bounded ssh call', async () => {
+    const ssh = fakeSshProcess();
+    const out = await runner(ssh, { trustDir: await confirmedTrust() }).stopRemoteSession!();
+    expect(out).toBe('stopped');
+    expect(stopScripts(ssh)).toHaveLength(1);
+    expect(stopScripts(ssh)[0]).toContain(`tmux kill-session -t '=${NAME}'`);
+    expect(ssh.calls[0]!.opts?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it.each([
+    ["can't find session: " + NAME],
+    ['no server running on /tmp/tmux-1000/default'],
+  ])('an already-gone session is success, no WARN, no pendingStop: %s', async (stderr) => {
+    const trustDir = await confirmedTrust();
+    const warnings: string[] = [];
+    const ssh = fakeSshProcess({ [REMOTE_STOP]: { code: 1, stderr } });
+    const out = await runner(ssh, { trustDir, warn: (m) => warnings.push(m) }).stopRemoteSession!();
+    expect(out).toBe('stopped');
+    expect(warnings).toEqual([]);
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(false);
+  });
+
+  it('another failure warns and records pendingStop', async () => {
+    const trustDir = await confirmedTrust();
+    const warnings: string[] = [];
+    const ssh = fakeSshProcess({ [REMOTE_STOP]: { code: 1, stderr: 'permission denied' } });
+    const out = await runner(ssh, { trustDir, warn: (m) => warnings.push(m) }).stopRemoteSession!();
+    expect(out).toBe('failed');
+    expect(warnings.join('\n')).toMatch(/still running/);
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(true);
+  });
+
+  it('a successful stop drops a recorded pendingStop', async () => {
+    const trustDir = await confirmedTrust();
+    await addPendingStop(trustDir, ENTRY);
+    const out = await runner(fakeSshProcess(), { trustDir }).stopRemoteSession!();
+    expect(out).toBe('stopped');
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(false);
+  });
+
+  it('an unconfirmed remote makes zero ssh calls and KEEPS pendingStop', async () => {
+    const trustDir = tempDir('karst-ssh-stop-untrusted-');
+    await addPendingStop(trustDir, ENTRY);
+    const warnings: string[] = [];
+    const ssh = fakeSshProcess();
+    const out = await runner(ssh, { trustDir, warn: (m) => warnings.push(m) }).stopRemoteSession!();
+    expect(out).toBe('untrusted');
+    expect(ssh.calls).toEqual([]);
+    expect(ssh.stdinCalls).toEqual([]);
+    expect(warnings.join('\n')).toMatch(/not confirmed/);
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(true);
+  });
+
+  it('refuses an invalid sandbox name with no ssh call', async () => {
+    const ssh = fakeSshProcess();
+    await expect(runner(ssh, { sandboxName: 'x;rm', trustDir: await confirmedTrust() }).stopRemoteSession!())
+      .rejects.toThrow(/invalid sandbox name/);
+    expect(ssh.calls).toEqual([]);
+  });
+
+  it('a launch replays a recorded pendingStop FIRST and then drops it', async () => {
+    const trustDir = await confirmedTrust();
+    await addPendingStop(trustDir, ENTRY);
+    const ssh = fakeSshProcess();
+    await runner(ssh, { trustDir }).prepareInteractive!(spec());
+    expect(stopScripts(ssh)).toHaveLength(1);
+    expect(scriptOf(ssh.calls[0]!.args)).toContain(REMOTE_STOP);
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(false);
+  });
+
+  it('a reattach replays it too (prepareInteractive runs for both)', async () => {
+    const trustDir = await confirmedTrust();
+    await addPendingStop(trustDir, ENTRY);
+    const ssh = fakeSshProcess();
+    await runner(ssh, { trustDir }).prepareInteractive!(spec({ reattach: true }));
+    expect(stopScripts(ssh)).toHaveLength(1);
+  });
+
+  it('an unconfirmed remote keeps the record and runs no stop on a launch', async () => {
+    const trustDir = tempDir('karst-ssh-stop-untrusted-');
+    await addPendingStop(trustDir, ENTRY);
+    const ssh = fakeSshProcess();
+    await runner(ssh, { trustDir }).prepareInteractive!(spec({ bridgeDir: undefined }));
+    expect(stopScripts(ssh)).toEqual([]);
+    expect(hasPendingStop(readSshPending(trustDir), ENTRY)).toBe(true);
   });
 });

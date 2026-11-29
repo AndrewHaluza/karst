@@ -96,6 +96,39 @@ describe('cleanupForeignRemoteOp (D824, edit 13)', () => {
     expect(s.every((x) => !x.includes('karst-ssh-dispose'))).toBe(true);
   });
 
+  it('after the delete, drops the remote folder-trust entry of the removed repo (D830, part D)', async () => {
+    const { d, ssh } = deps();
+    await expect(cleanupForeignRemoteOp(d)).resolves.toBe(1);
+    const trust = ssh.stdinCalls.find((c) => c.args.join(' ').includes('node -'));
+    expect(trust).toBeDefined();
+    const script = trust!.stdin.toString('utf8');
+    expect(script).toContain(`/srv/karst/${FOREIGN}/repo`);
+    expect(script).toContain('.claude.json');
+    expect(script).toContain('config.toml');
+    // Never on an argv: a shared VM reads `ps`.
+    expect(trust!.args.join(' ')).not.toContain(`/srv/karst/${FOREIGN}/repo`);
+  });
+
+  it('a failed folder-trust removal warns through notify and still counts the removed dir (D830, part D)', async () => {
+    const ssh = fakeSshProcess({
+      'karst-ssh-foreign-list': { stdout: `${line(FOREIGN)}\n` },
+      'tmux kill-session': { code: 0 },
+      'karst-ssh-foreign-remove': { code: 0 },
+      'node -': { code: 1 },
+    });
+    const debug = vi.fn();
+    const { d, n } = deps({ ssh, debug });
+    await expect(cleanupForeignRemoteOp(d)).resolves.toBe(1);
+    expect(n.warn).toHaveBeenCalledWith(`ssh trust: the folder trust entry of /srv/karst/${FOREIGN}/repo on 'devbox' was not removed (exit 1) — the workspace removal continues`);
+  });
+
+  it('a removed folder-trust entry logs through debug (D830, part D)', async () => {
+    const debug = vi.fn();
+    const { d } = deps({ debug });
+    await expect(cleanupForeignRemoteOp(d)).resolves.toBe(1);
+    expect(debug).toHaveBeenCalledWith(`ssh trust: folder trust entry removed for /srv/karst/${FOREIGN}/repo`);
+  });
+
   it('a dir with commits not in refs/karst/base/* needs a second confirm; cancel keeps it', async () => {
     const { d, choose, ssh } = deps({
       ssh: fakeSshProcess({

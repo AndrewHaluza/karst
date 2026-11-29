@@ -307,6 +307,17 @@ export function headlessExecArgs(
   ];
 }
 
+/**
+ * The run id of the pid file that `headlessExecArgs` records (`/tmp/karst-run-<id>.pid`),
+ * read back from its argv; undefined for any other argv (a one-shot gate container).
+ */
+export function headlessExecRunId(args: readonly string[]): string | undefined {
+  const at = args.indexOf(PID_SCRIPT);
+  if (args[at - 1] !== '-c' || args[at + 1] !== 'karst-run') return undefined;
+  const runId = args[at + 2];
+  return runId !== undefined && RUN_ID.test(runId) ? runId : undefined;
+}
+
 /** An interactive login shell in the ticket's running container, in the clone; the container's network policy applies. */
 export function shellExecArgs(container: string): string[] {
   return ['exec', '--interactive', '--tty', '--workdir', CONTAINER_REPO, container, 'sh', '-l'];

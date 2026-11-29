@@ -15,6 +15,7 @@ import {
 import {
   deferSessionRetry,
   type FakeTerminal,
+  type SessionCloseInfo,
 } from './session.js';
 import type { AgentAdapter } from '../agent/adapter.js';
 
@@ -124,6 +125,28 @@ describe('resumeRestoredSession', () => {
 
     expect(result).toEqual({ kind: 'opened' });
     expect(disposeSession).not.toHaveBeenCalled();
+  });
+
+  it('disposes a failed restart with reason recovery: the remote agent is kept (D830)', async () => {
+    vi.useFakeTimers();
+    try {
+      const disposeSession = vi.fn();
+      const lifecycle = new SessionRecoveryLifecycle(100);
+      const recovery = recoverSession(
+        { isOpen: () => true, disposeSession },
+        lifecycle,
+        7,
+        async () => undefined,
+      );
+
+      // The attach never becomes ready: recovery retires the generation, but a
+      // failed attach does not prove the remote tmux session is dead.
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(recovery).resolves.toEqual({ kind: 'timed-out' });
+      expect(disposeSession).toHaveBeenCalledWith(7, { reason: 'recovery' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('times out a terminal that never reports SessionStart', async () => {
@@ -373,7 +396,7 @@ describe('recovery lifecycle ordering', () => {
       const cleanup = vi.fn(() => {
         throw cleanupError;
       });
-      let close = (): void => {};
+      let close: (info: SessionCloseInfo) => void = () => {};
       const terminal: FakeTerminal = {
         name: 'Karst: #7',
         cwd: '/wt/a',
@@ -439,7 +462,7 @@ describe('recovery lifecycle ordering', () => {
       expect(refreshes).toBe(1);
       expect(cleanup).toHaveBeenCalledTimes(1);
 
-      close();
+      close({});
       expect(cleanup).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();

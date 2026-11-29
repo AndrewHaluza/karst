@@ -5,7 +5,7 @@ import { autonomousLaunch } from '../autonomousLaunch.js';
 import { SANDBOX_BRIDGE_MOUNT_ROOT, type BridgePaths } from '../bridge/bridgeDir.js';
 import { withoutHostOnlyEnv } from '../cliEnv.js';
 import { disposeResult, disposeStep, type DisposeResult, type DisposeStep } from '../disposeResult.js';
-import type { SbxProcess } from '../sbx/sbxProcess.js';
+import type { ProcessResult, SbxProcess } from '../sbx/sbxProcess.js';
 import type { DockerMemoryLimits } from '../docker/dockerMemory.js';
 import type { DockerNames } from '../docker/dockerNames.js';
 import { OPENCODE_IMAGE } from '../docker/dockerImage.js';
@@ -41,6 +41,8 @@ import { sshDockerArgv, sshDockerProcess } from './sshDockerProcess.js';
 import { disposeTarget } from './sshDisposeGuard.js';
 import { remoteEnv } from './sshEnv.js';
 import type { SshControlResult } from './sshControlDir.js';
+import { sshGateKey, WINDOW_SSH_GATE_REGISTRY, type SshGateRegistry } from './sshGateRegistry.js';
+import { addKillPending, dropKillPending } from './sshPending.js';
 import { SSH_BIN, sshArgv, type SshProcess } from './sshProcess.js';
 import { sshQuote } from './sshQuote.js';
 import { defaultSshTunnels } from './sshServices.js';
@@ -130,6 +132,8 @@ export interface SshDockerRunnerOptions {
   /** The host gate boundary `sshDockerGateProcess` wraps (default `runProcess`). */
   readonly gateProcess?: GateProcessRunner;
   readonly newRunId?: () => string;
+  /** The window's gate registry (D830, part C): the kill-pending retry never kills a live run id. */
+  readonly registry?: SshGateRegistry;
   /** The window's tunnel registry (D823); default `windowTunnelRegistry` over `opts.ssh`. */
   readonly tunnels?: TunnelRegistry;
   readonly warn?: (message: string) => void;
@@ -156,6 +160,8 @@ export function createSshDockerSessionRunner(opts: SshDockerRunnerOptions): Sess
   /** Where the AGENT sees the bridge dir (the mount target, identical to local docker). */
   const evidenceDir = `${SANDBOX_BRIDGE_MOUNT_ROOT}/${opts.ticketId}`;
   const dockerProc = sshDockerProcess(opts.remote, opts.ssh, { controlDir: opts.controlDir, sshBin });
+  const registry = opts.registry ?? WINDOW_SSH_GATE_REGISTRY;
+  const gateKey = sshGateKey(opts.remoteName, opts.names.container);
   const base = createDockerSessionRunner({
     proc: dockerProc,
     core: opts.core,
@@ -164,9 +170,17 @@ export function createSshDockerSessionRunner(opts: SshDockerRunnerOptions): Sess
     mountRoot,
     envFile,
     newRunId,
+    /** D830, part C: a failed `docker exec` kill is retried before the next gate. */
+    onGateKill: async (result: ProcessResult): Promise<void> => {
+      if (opts.trustDir === undefined) return;
+      if (result.transport === true || result.code !== 0) await addKillPending(opts.trustDir, gateKey, opts.warn);
+    },
     gateProcess: sshDockerGateProcess({
       ssh: opts.ssh, sshBin, remote: opts.remote, remoteName: opts.remoteName, controlDir: opts.controlDir,
       workspace, hostWorktreePath: opts.hostWorktreePath, newRunId,
+      container: opts.names.container, registry, registryKey: gateKey,
+      ...(opts.trustDir !== undefined ? { pendingDir: opts.trustDir } : {}),
+      ...(opts.warn !== undefined ? { warn: opts.warn } : {}),
       gateProcess: opts.gateProcess ?? runProcess,
       ...(opts.debug ? { debug: opts.debug } : {}),
     }),
@@ -372,6 +386,10 @@ export function createSshDockerSessionRunner(opts: SshDockerRunnerOptions): Sess
         sshArgv(opts.remote, opts.controlDir, `# karst-ssh-docker-dispose\nrm -rf -- ${sshQuote(target.path)}`),
         { maxStdoutBytes: TEXT_STDOUT_BYTES },
       );
+      // The containers and the gate processes are gone: a kill-pending mark has nothing left to retry.
+      if (opts.trustDir !== undefined && removed.transport !== true && removed.code === 0) {
+        await dropKillPending(opts.trustDir, gateKey, opts.warn);
+      }
       const step: DisposeStep = removed.transport === true
         ? { step: 'workspace', status: 'failed', stderr: `ssh ${opts.remoteName}: transport failed during workspace removal: ${tail(removed.stderr)}` }
         : disposeStep('workspace', removed);

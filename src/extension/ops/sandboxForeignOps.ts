@@ -3,6 +3,7 @@ import { listForeignRemoteDirs, removeForeignRemoteDir, type ForeignDir } from '
 import { sshControlDir } from '../../agent/ssh/sshControlDir.js';
 import { NODE_SSH_PROCESS, sshArgv, type SshProcess } from '../../agent/ssh/sshProcess.js';
 import { sshQuote } from '../../agent/ssh/sshQuote.js';
+import { removeDeletedRemoteWorkspaceTrust } from './sandboxStrays.js';
 import type { Notify } from './notify.js';
 import { CANCEL, type Choose } from './sandboxLifecycleOps.js';
 
@@ -153,6 +154,14 @@ export async function cleanupForeignRemoteOp(deps: SandboxForeignDeps): Promise<
     const result = await removeForeignRemoteDir(ssh, s.remote, s.def, s.dir.name, true, ctx);
     if (result.ok) {
       removed += 1;
+      // D830 part D: the dir is gone, so its remote folder-trust entry must not
+      // survive it. Best effort: a failure warns and never undoes the removal.
+      await removeDeletedRemoteWorkspaceTrust(
+        { ssh, controlDir, warn: (m: string) => deps.notify.warn(m), debug: deps.debug },
+        s.remote,
+        s.def,
+        s.dir.path,
+      );
       deps.debug?.(`[ssh ${s.remote}] removed foreign workspace ${s.dir.path}`);
     } else {
       deps.notify.warn(`The foreign remote workspace ${s.dir.path} was not removed: ${result.reason}`);

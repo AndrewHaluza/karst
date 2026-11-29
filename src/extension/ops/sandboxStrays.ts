@@ -10,6 +10,7 @@ import { sshControlDir } from '../../agent/ssh/sshControlDir.js';
 import { sshProjectPrefix } from '../../agent/ssh/sshNames.js';
 import { sshArgv, sshDest, type SshProcess } from '../../agent/ssh/sshProcess.js';
 import { sshQuote } from '../../agent/ssh/sshQuote.js';
+import { removeRemoteWorkspaceTrust } from '../../agent/ssh/sshTrust.js';
 
 /** A karst-owned object left behind with no sandbox: a clone dir, a docker volume, network or proxy container. */
 export interface Stray {
@@ -289,4 +290,39 @@ export function describeRemoteStrays(report: RemoteStrayReport): string[] {
     else if (s.reason !== undefined) lines.push(`karst: could not remove stale ssh control socket ${s.socket}: ${s.reason}`);
   }
   return lines;
+}
+
+/** What a deleted remote stray leaves behind on the host/test seam. */
+export interface DeletedRemoteWorkspaceDeps {
+  readonly ssh: SshProcess;
+  /** The ControlMaster dir; defaults to `sshControlDir()`. */
+  readonly controlDir?: string;
+  readonly warn?: (message: string) => void;
+  readonly debug?: (message: string) => void;
+}
+
+/**
+ * D830, part D: AFTER a remote workspace dir is deleted (the foreign sweep, the
+ * Part B `Delete`), drop the folder-trust entry its launches recorded at
+ * `<path>/repo` — a deleted workspace must not leave a stale record that a
+ * later launch could adopt. One `node -` program over stdin, both core configs;
+ * a failure only warns (the dir is already gone). `mode: docker` owns none: its
+ * trust record lives in the volume its own dispose removes.
+ */
+export async function removeDeletedRemoteWorkspaceTrust(
+  deps: DeletedRemoteWorkspaceDeps,
+  remote: string,
+  def: RemoteDef,
+  path: string,
+): Promise<void> {
+  if (def.mode !== 'direct') return;
+  await removeRemoteWorkspaceTrust({
+    ssh: deps.ssh,
+    remote: def,
+    controlDir: deps.controlDir ?? sshControlDir(),
+    remoteCwd: `${path.replace(/\/+$/, '')}/repo`,
+    remoteName: remote,
+    warn: deps.warn,
+    debug: deps.debug,
+  });
 }

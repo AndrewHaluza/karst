@@ -1,13 +1,14 @@
 import { mkdirSync, mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sshControlDir } from '../../agent/ssh/sshControlDir.js';
 import { fakeSbxProcess } from '../../agent/sbx/fakeSbxProcess.js';
 import { sbxName } from '../../agent/sbx/sbxName.js';
 import { fakeSshProcess } from '../../agent/ssh/fakeSshProcess.js';
 import { REMOTE_TRUST_FILE, remoteTrustKey } from '../../agent/ssh/remoteTrust.js';
 import { sshProjectPrefix } from '../../agent/ssh/sshNames.js';
-import { describeRemoteStrays, findRemoteStrays, findStrays, parseRemoteStrays, remoteStraysScript, removeStrays } from './sandboxStrays.js';
+import { describeRemoteStrays, findRemoteStrays, findStrays, parseRemoteStrays, remoteStraysScript, removeDeletedRemoteWorkspaceTrust, removeStrays } from './sandboxStrays.js';
 import { sshArgv } from '../../agent/ssh/sshProcess.js';
 import { OPENCODE_IMAGE_REVISION } from '../../agent/docker/dockerImage.js';
 import type { RemoteDef } from '../../manifest/types.js';
@@ -405,5 +406,74 @@ describe('describeRemoteStrays', () => {
       'karst: removed stale ssh control socket /c/1',
       'karst: could not remove stale ssh control socket /c/3: EPERM',
     ]);
+  });
+});
+
+describe('removeDeletedRemoteWorkspaceTrust (D830, part D)', () => {
+  const DIRECT: RemoteDef = { host: 'vm.example.com', user: 'karst', mode: 'direct', remoteDir: '/srv/karst' };
+  const PATH = '/srv/karst/karst-0123abcd-7-claude';
+
+  it('runs ONE node program over stdin that drops the trust entry of <path>/repo', async () => {
+    const ssh = fakeSshProcess();
+    await removeDeletedRemoteWorkspaceTrust({ ssh, controlDir: '/tmp/karst-ssh-test/' }, 'devbox', DIRECT, PATH);
+    expect(ssh.calls).toHaveLength(0);
+    expect(ssh.stdinCalls).toHaveLength(1);
+    const script = ssh.stdinCalls[0]!.stdin.toString('utf8');
+    expect(script).toContain(`${PATH}/repo`);
+    expect(script).toContain('.claude.json');
+    expect(script).toContain(`config.toml`);
+    // A trailing slash never produces `<path>//repo`.
+    await removeDeletedRemoteWorkspaceTrust({ ssh, controlDir: '/tmp/karst-ssh-test/' }, 'devbox', DIRECT, `${PATH}/`);
+    expect(ssh.stdinCalls[1]!.stdin.toString('utf8')).toContain(`${PATH}/repo`);
+    expect(ssh.stdinCalls[1]!.stdin.toString('utf8')).not.toContain(`${PATH}//repo`);
+  });
+
+  const keysOf = (ssh: ReturnType<typeof fakeSshProcess>, i: number): string[] =>
+    JSON.parse(/const keys = (.*);/.exec(ssh.stdinCalls[i]!.stdin.toString('utf8'))![1]!) as string[];
+
+  it('strips every trailing slash, and only the trailing ones, before <path>/repo', async () => {
+    const ssh = fakeSshProcess();
+    await removeDeletedRemoteWorkspaceTrust({ ssh, controlDir: '/tmp/karst-ssh-test/' }, 'devbox', DIRECT, `${PATH}//`);
+    const keys = keysOf(ssh, 0);
+    expect(keys).toContain(`${PATH}/repo`);
+    expect(keys.every((k) => k.startsWith('/srv/karst/') && !k.includes('//'))).toBe(true);
+  });
+
+  it('runs over the given control dir, else over sshControlDir()', async () => {
+    const given = fakeSshProcess();
+    await removeDeletedRemoteWorkspaceTrust({ ssh: given, controlDir: '/tmp/karst-ssh-test/' }, 'devbox', DIRECT, PATH);
+    expect(given.stdinCalls[0]!.args.join(' ')).toContain('/tmp/karst-ssh-test/');
+    const fallback = fakeSshProcess();
+    await removeDeletedRemoteWorkspaceTrust({ ssh: fallback }, 'devbox', DIRECT, PATH);
+    expect(fallback.stdinCalls[0]!.args.join(' ')).toContain(sshControlDir());
+    expect(fallback.stdinCalls[0]!.args.join(' ')).not.toContain('/tmp/karst-ssh-test/');
+  });
+
+  it('a removed entry logs through debug', async () => {
+    const debug = vi.fn();
+    await removeDeletedRemoteWorkspaceTrust({ ssh: fakeSshProcess(), controlDir: '/tmp/karst-ssh-test/', debug }, 'devbox', DIRECT, PATH);
+    expect(debug).toHaveBeenCalledWith(`ssh trust: folder trust entry removed for ${PATH}/repo`);
+  });
+
+  it('mode: docker has no direct trust file: zero ssh calls', async () => {
+    const ssh = fakeSshProcess();
+    await removeDeletedRemoteWorkspaceTrust({ ssh }, 'devbox', { ...DIRECT, mode: 'docker' }, PATH);
+    expect(ssh.calls).toEqual([]);
+    expect(ssh.stdinCalls).toEqual([]);
+  });
+
+  it('a failed removal warns and never throws', async () => {
+    const warnings: string[] = [];
+    const ssh = fakeSshProcess({ 'node -': { code: 1 } });
+    await expect(removeDeletedRemoteWorkspaceTrust({ ssh, controlDir: '/tmp/karst-ssh-test/', warn: (m) => warnings.push(m) }, 'devbox', DIRECT, PATH)).resolves.toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('folder trust entry');
+  });
+
+  it('the warning names <path>/repo with every trailing slash of the path removed', async () => {
+    const warnings: string[] = [];
+    const ssh = fakeSshProcess({ 'node -': { code: 1 } });
+    await removeDeletedRemoteWorkspaceTrust({ ssh, controlDir: '/tmp/karst-ssh-test/', warn: (m) => warnings.push(m) }, 'devbox', DIRECT, `${PATH}//`);
+    expect(warnings).toEqual([`ssh trust: the folder trust entry of ${PATH}/repo on 'devbox' was not removed (exit 1) — the workspace removal continues`]);
   });
 });

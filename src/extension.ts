@@ -356,6 +356,7 @@ import { listWorktreesByTicket, listWorktreesByProject, listServersByTicket } fr
 import { interruptImplementationRun } from './store/implementationRuns.js'; import { bindMemory, hostSbxMemory, type MemoryBinding } from './extension/memoryBinding.js';
 import { sandboxLaunchFailureApplies, sandboxLaunchFailureOptions } from './extension/ops/sandboxLaunchFailureOps.js';
 import { effectiveSelectedBackends } from './extension/ops/effectiveBackends.js';
+import { backendForCore } from './agent/backendChoices.js';
 import { readSetupFailure } from './agent/sandboxSetup.js';
 import { createTicketSandboxBindings, resolveLaunchBackend, withSandboxSpin } from './extension/ops/sandboxSyncOps.js';
 import { isRemoteTrusted, readRemoteTrust } from './agent/ssh/remoteTrust.js';
@@ -1264,6 +1265,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         logError(`karst: could not record launch failure for ${launchId}`, error);
       }
     },
+    // No default runner (every launch resolves one); the WARN sink is for a
+    // close hook that throws (D830).
+    undefined,
+    (message) => logger.warn(message),
   );
 
   // The live manifest. Loaded on first read rather than assigned by whichever
@@ -1304,6 +1309,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push({ dispose: disposeSshBridge });
   const graphDeps = createGraphDepsPreflight({ manifest: currentManifest, domainsOf: (id) => graphDomainsFor(id), gitCommonDirOf: gitCommonDirFromFs });
   sandboxB = createTicketSandboxBindings({ store: localStore, manifest: currentManifest, backends: () => currentManifest()?.agentBackends, projectIdOf: () => currentProject()?.id, projectRoot: (id) => cliEntryAndManifest(context).manifestPath ?? listWorktreesByTicket(localStore, id)[0]?.path ?? '', debug: (m) => logger.debug(m), onError: (e) => logError('karst: sandbox re-verify failed', e), coreOf: (id) => { try { return getTicket(localStore, id).sessionProvider ?? null; } catch { return null; } }, bridgeRoot: () => (bridges ? bridgeRoot : undefined), notify: vscodeNotify, redriveAfterSetup: (id) => { for (const k of ['uat', 'review'] as const) resumeBlockedStage(localStore, id, id, k); maybeDrive(id, 'sandbox-setup-rerun'); }, openFile: (path) => void vscode.workspace.openTextDocument(path).then((doc) => vscode.window.showTextDocument(doc)), ensureInSync: (id) => sandboxLife.ensureInSync(id), hostEnded: (id) => sandboxLife.sessionEnder.ended(id), sshRunner: sshRunnerDeps, startSshBridge: sshBridge.start, controls: (id) => autopilotControls(id) || sandboxLife.controls(id) }); // AC-32, D823: only the controlling window re-opens ssh tunnels (the session owner, or this project when no window runs the ticket: a kept stack)
+  sessions.setAdoptedRemoteStop((id) => sandboxB?.remoteStopOf(id), (m) => logger.debug(m)); // D830: a revived ssh session keeps its intended-close stop
   // The host gate re-run (@arch:AC-45): one dependency set for its three call sites, run through `runGateList`.
   const gateRerunDeps = bindGateRerunDeps({
     liveSinkFor: (id, stage) => gateLive.sinkFor(id, stage, () => dashboard.pushState(id)),
@@ -1328,9 +1334,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
   context.subscriptions.push({ dispose: artifactCapture.dispose });
   sandboxLife = makeSandboxWiring({ // arch:AC-32
-    sbxOauth: () => sbxOauth, sbxMemory: () => hostSbxMemory(currentManifest()?.sandboxMemory?.sbxMemory), store: localStore, notify: vscodeNotify, owned: ownedSessionTickets, bridges: () => bridges, launchIdFor: (id) => recoveryLifecycle.currentLaunchId(id), gateRunning: (id) => driver.isRunning(id), sessionOpen: (id) => sessions.isOpen(id), info: (m) => logger.info(m), debug: (m) => logger.debug(m), logError,
+    sbxOauth: () => sbxOauth, sbxMemory: () => hostSbxMemory(currentManifest()?.sandboxMemory?.sbxMemory), store: localStore, notify: vscodeNotify, owned: ownedSessionTickets, bridges: () => bridges, launchIdFor: (id) => recoveryLifecycle.currentLaunchId(id), gateRunning: (id) => driver.isRunning(id), driverRunning: (id) => driver.isRunning(id), sessionOpen: (id) => sessions.isOpen(id), info: (m) => logger.info(m), debug: (m) => logger.debug(m), logError,
     choose: (m, choices) => Promise.resolve(ask.warn(m, { modal: true }, ...choices.filter((c) => c !== 'Cancel'))),
     projectRoot: () => cliEntryAndManifest(context).manifestPath, backendOn: () => effectiveSelectedBackends(currentManifest(), localStore, currentProject()?.id).length > 0, sshRunner: sshRunnerDeps,
+    projectBackendOf: (core) => (core === null ? undefined : backendForCore(currentManifest()?.agentBackends, core)),
     runsGraph: (approachId) => approachId !== null && Boolean(withBuiltInApproaches(currentManifest() ?? emptyManifest()).approaches?.find((a) => a.id === approachId)?.graph),
     projectId: () => currentProject()?.id, redrive: (id) => maybeDrive(id, 'sandbox-stash-update'),
     onShellChange: (id) => dashboard.pushState(id), openTerminal: (spec) => { const term = vscode.window.createTerminal({ name: spec.name, cwd: spec.cwd, shellPath: spec.cmd, shellArgs: [...spec.args] }); term.show(); }, bridgeDirOf: (id) => sandboxB?.deps.bridgeOf?.(id)?.dir, reopen: async (id) => { await vscode.commands.executeCommand('karst.openSession', id); },
@@ -1877,7 +1884,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           // ticket would be inert (explicit fields win) and misleading.
           agentPreset: '',
         }),
-        dispose: () => sessions.disposeSession(ticketId),
+        dispose: () => sessions.disposeSession(ticketId, { reason: 'replace' }),
         launch: async (options) => {
           await vscode.commands.executeCommand('karst.openSession', ticketId, options);
         },
@@ -3362,7 +3369,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       defaultModel: currentManifest()?.defaultModel ?? null,
       defaultEffort: currentManifest()?.defaultEffort ?? null,
       liveRunUsage: liveHeadless.read,
-      modelCatalog, agentBackends: currentManifest()?.agentBackends, agentSandbox: currentManifest()?.agentSandbox, remotes: currentManifest()?.remotes, sandboxRewritten: (id) => sandboxLife.isRewritten(id), sandboxShell: (id) => sandboxLife.shellAvailability(id), undelivered: (id) => undelivered.get(id),
+      modelCatalog, agentBackends: currentManifest()?.agentBackends, agentSandbox: currentManifest()?.agentSandbox, remotes: currentManifest()?.remotes, remoteTrust: (name, def) => isRemoteTrusted(readRemoteTrust(storageDir, (m) => logger.warn(m)), name, def), sandboxRewritten: (id) => sandboxLife.isRewritten(id), sandboxShell: (id) => sandboxLife.shellAvailability(id), forgetRemote: (id) => sandboxLife.forgetAvailability(id), undelivered: (id) => undelivered.get(id),
     }),
     (worktrees, signal) => loadWorktreeStats(worktrees, defaultGitRunner, logError, signal),
     // The rail's retry meter must draw the budget the driver will actually
@@ -4068,7 +4075,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         && (roundId === null || listRecoveryRounds(localStore, ticketId).some((r) => r.id === roundId && r.status === 'pending')),
       // @arch:V77: the brief is stored and the agent is pointed at it, never typed.
       deliverFix: () => fixDelivery.deliver(ticketId, roundId),
-      dispose: () => sessions.disposeSession(ticketId),
+      dispose: () => sessions.disposeSession(ticketId, { reason: 'replace' }),
       open: (replacement) => {
         void vscode.commands.executeCommand('karst.openSession', ticketId, {
           reveal: false,
@@ -4226,7 +4233,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ...makeGraphAccountSeams(accountsWiring?.ops), pickAccount: makeGraphAccountPicker(), activity: carriedPick.carryActivity });
   const graphFirstActivity = createGraphFirstActivityBinding({ db: () => graphCoordinatorStore?.db, transaction: <T>(fn: () => T): T => runImmediateTransaction(graphCoordinatorStore!.db, fn), now: () => new Date().toISOString(), awakeElapsedMs: defaultSleepLedger.awakeElapsedMs, transport: () => graphTransport, debug: (m) => logger.debug(m), logError });
   const interactiveUsageLimit = createInteractiveUsageLimitBinding({ store: localStore, pick: makeUsageLimitAgentModelPicker(() => modelCatalog), sessionProviderFor, // D160 AC-42
-    switchSession: (id, sel) => switchAgentSession(id, sel.provider, sel.model, null), disposeSession: (id) => sessions.disposeSession(id), refresh: (id) => { provider.refresh(); dashboard.pushState(id); } });
+    switchSession: (id, sel) => switchAgentSession(id, sel.provider, sel.model, null), disposeSession: (id) => sessions.disposeSession(id, { reason: 'replace' }), refresh: (id) => { provider.refresh(); dashboard.pushState(id); } });
   endpoint = await startHookEndpoint(
     localStore,
     rememberedPort,
@@ -4270,6 +4277,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     cli: () => ({ ...cliEntryAndManifest(context), dbPath }) }) });
   try { stopStaleDeliverRuns(localStore, pidAlive, nowIso()); } catch (e) { logError('stale deliver runs sweep failed', e); }
   await sandboxLife.backfillPlacements(); await sandboxLife.backfillGraphPlacements(); await sandboxLife.removeDoneMerged(); await runBridgeSweep({ store: localStore, bridges, owned: ownedSessionTickets, liveSandboxTicketIds: () => sandboxLife.liveSandboxTicketIds(), sandboxTicketIds: () => sandboxLife.sandboxTicketIds(), startSshBridge: (id) => sshBridge.start(id), stopSshBridge: sshBridge.stop, info: (m) => logger.info(m), logError }); void sandboxLife.reconcile(); context.subscriptions.push(sandboxLife.startIdleSweep());
+  // D830 step 5d: a forgotten remote workspace whose remote is back, declared and confirmed offers its return once.
+  void sandboxLife.returningStrays().catch((err: unknown) => logError('karst: the forgotten remote workspace check failed', err));
 
   // Graph coordinator wiring (Slice 3 Task 2) — wiring only, all logic lives
   // in the coordinator modules. The coordinator gets its OWN connection with
@@ -7402,6 +7411,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('karst.sandbox.setup', async (arg: unknown) => { const id = await sandboxLife.commandTarget(ticketIdArg(arg), 'set up'); if (id !== undefined) await sandboxB?.rerunSetup(id); }),
     vscode.commands.registerCommand('karst.sandbox.cleanupOrphans', () => sandboxLife.cleanupOrphans()),
     vscode.commands.registerCommand('karst.sandbox.cleanupForeignRemote', () => sandboxLife.cleanupForeignRemote()),
+    // D830: "Forget remote workspace", the one manual exit of an unusable remote placement.
+    vscode.commands.registerCommand('karst.forgetRemoteWorkspace', async (arg: unknown) => { const id = await sandboxLife.commandTarget(ticketIdArg(arg), 'forget the remote workspace of'); if (id !== undefined) await sandboxLife.forgetRemoteWorkspace(id); }),
     // Human-only close/reopen (@arch:STAGEMACH): logic in ops/closeOps.ts + ops/closeCommands.ts.
     { dispose: onDrainChange(() => dashboard.pushAllStates()) }, // the dashboards show the waiting reload
     registerReloadWhenIdle(localStore, drain, (m) => logger.info(m), (id) => void maybeDrive(id, 'drain-cancelled')),

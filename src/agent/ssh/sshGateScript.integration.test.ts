@@ -75,6 +75,32 @@ describe.each(SHELLS)('gate kill under %s', (shell) => {
     expect((await readdir(ws)).sort()).toEqual([`gate-${RUN_ID}.owner`, `gate-${RUN_ID}.pgid`]);
   }, 15_000);
 
+  it('sweepScript kills ONLY the orphan, and never a run id the registry reports live', async () => {
+    const LIVE = 'fedcba9876543210';
+    const live = await startGroup();
+    const orphan = await startGroup();
+    await writeFile(gatePaths(ws, LIVE).pgidFile, `${String(live.pid)}\n`);
+    await writeFile(gatePaths(ws, RUN_ID).pgidFile, `${String(orphan.pid)}\n`);
+    await run(shell, ['-c', sweepScript(ws, [LIVE])]);
+    expect(await within(2000, orphan.exited)).toBe('exited');
+    expect(await within(1000, live.exited)).toBe('alive');
+    expect((await readdir(ws)).sort()).toEqual([`gate-${LIVE}.pgid`]);
+  }, 15_000);
+
+  it('sweepScript escalates TERM to KILL for a group that ignores TERM, then removes its file', async () => {
+    const stubborn = spawn('sh', ['-c', 'trap "" TERM; sleep 30'], { detached: true, stdio: 'ignore' });
+    group = stubborn;
+    const exited = new Promise<void>((resolve) => stubborn.once('exit', () => resolve()));
+    await new Promise<void>((resolve, reject) => {
+      stubborn.once('spawn', () => resolve());
+      stubborn.once('error', reject);
+    });
+    await writeFile(gatePaths(ws, RUN_ID).pgidFile, `${String(stubborn.pid)}\n`);
+    await run(shell, ['-c', sweepScript(ws, [], 1)], { timeout: 10_000 });
+    expect(await within(4000, exited)).toBe('exited');
+    expect(await readdir(ws)).toEqual([]);
+  }, 20_000);
+
   it('sweepScript ends a group whose wrapper is dead, and removes its owner file', async () => {
     const dead = spawn('true');
     await new Promise<void>((resolve) => dead.once('exit', () => resolve()));

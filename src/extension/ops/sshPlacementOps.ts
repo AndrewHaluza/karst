@@ -34,7 +34,16 @@ import { sessionQuotaLine } from '../../model/quotaText.js';
  * control dir or an unusable remote closes the setup window, the port relays,
  * the service env files and the host-service allow — never a host action.
  */
-export function blockedSshRunner(reason: string): SessionRunner {
+export interface BlockedSshRunnerOptions {
+  /**
+   * D830 part A step 3: an intended close that cannot stop the remote agent
+   * WARNs and keeps a `pendingStop` record. The caller passes this only for a
+   * runner whose stop the next launch replays (a valid name, not `mode: docker`).
+   */
+  readonly recordStop?: () => Promise<void>;
+}
+
+export function blockedSshRunner(reason: string, opts: BlockedSshRunnerOptions = {}): SessionRunner {
   const refused = (): { readonly ok: false; readonly reason: string } => ({ ok: false, reason });
   const refusedDispose = async (): Promise<DisposeResult> => disposeResult([{ step: 'ssh', status: 'failed', stderr: reason }]);
   const thrown = (): never => {
@@ -57,6 +66,12 @@ export function blockedSshRunner(reason: string): SessionRunner {
     ensureWritable: async () => refused(),
     ensureCloneReady: async () => refused(),
     stop: async () => thrown(),
+    // D830: an unusable remote never gets a stop (no ssh runs). `recordStop`
+    // WARNs and keeps the pending record, so the next launch stops the agent.
+    stopRemoteSession: async () => {
+      await opts.recordStop?.();
+      return 'untrusted' as const;
+    },
     dispose: refusedDispose,
     rebuild: refusedDispose,
     oomReport: async () => reason,

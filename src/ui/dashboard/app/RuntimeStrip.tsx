@@ -386,6 +386,17 @@ export const RuntimeStrip = memo(function RuntimeStrip() {
                 <MenuItem act="sandbox-stop" icon="player-stop" label="Stop sandbox" hint="resumable" post={(id) => send.sandboxStop(id)} onDone={() => closeToTrigger('more')} />
                 <div className="rs-divider" role="separator" />
                 <MenuItem act="sandbox-remove" icon="trash" label="Remove sandbox" danger post={(id) => send.sandboxRemove(id)} onDone={() => closeToTrigger('more')} />
+                {sandbox.forget ? (
+                  <MenuItem
+                    act="sandbox-forget"
+                    icon="device-desktop-off"
+                    label="Forget remote workspace"
+                    hint={sandbox.forget.reason}
+                    danger
+                    post={(id) => send.sandboxForget(id)}
+                    onDone={() => closeToTrigger('more')}
+                  />
+                ) : null}
               </div>
             </div>
           </div>

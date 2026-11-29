@@ -257,8 +257,11 @@ async function listRemote(name: string, def: RemoteDef, deps: RemoteInventoryDep
   if (installId === undefined) return fail('install id missing');
   const prefixWithDash = `${sshProjectPrefix(deps.projectRoot, installId)}-`;
   const strays = deps.trustDir === undefined ? [] : readSshStrays(deps.trustDir, deps.warn);
+  // A record written while the remote was undeclared names only the sandbox (there was no remoteDir);
+  // it still matches once the remote is declared again (D830).
+  const remoteDir = def.remoteDir.replace(/\/+$/, '');
   const isStray = (sandboxName: string): boolean =>
-    strays.some((s) => s.remote === name && s.path === `${def.remoteDir}/${sandboxName}`);
+    strays.some((s) => s.remote === name && (s.path === `${remoteDir}/${sandboxName}` || s.path === sandboxName));
   const mark = (s: ProjectSandbox): ProjectSandbox => (isStray(s.name) ? { ...s, stray: true as const } : s);
   const signal = AbortSignal.timeout(SSH_INVENTORY_TIMEOUT_MS);
   const controlDir = deps.controlDir ?? sshControlDir();

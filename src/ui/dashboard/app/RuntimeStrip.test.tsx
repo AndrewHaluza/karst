@@ -315,3 +315,25 @@ describe('RuntimeStrip — actions and menu', () => {
     expect(document.activeElement).toBe(items[0]);
   });
 });
+
+describe('RuntimeStrip — Forget remote workspace (D830)', () => {
+  it('shows the danger item only when the view offers it, with the reason, and posts at once', () => {
+    const h = strip(view({ backend: 'ssh', forget: { reason: "ssh: remote 'devbox' is not in remotes" } }));
+    fireEvent.click($('[aria-label="More sandbox actions"]'));
+    const items = Array.from(document.querySelectorAll<HTMLElement>('.rs-pop--menu [role="menuitem"]'));
+    expect(items.map((i) => i.dataset.act)).toContain('sandbox-forget');
+    const forget = $('[data-act="sandbox-forget"]');
+    expect(forget.textContent).toContain('Forget remote workspace');
+    expect(forget.textContent).toContain("ssh: remote 'devbox' is not in remotes");
+    expect(forget.className).toContain('danger');
+    fireEvent.click(forget);
+    expect(h.send.sandboxForget).toHaveBeenCalledTimes(1);
+    expect(open('.rs-pop--menu')).toBe(false);
+  });
+
+  it('is absent for a usable remote', () => {
+    strip(view({ backend: 'ssh' }));
+    fireEvent.click($('[aria-label="More sandbox actions"]'));
+    expect(q('[data-act="sandbox-forget"]')).toBeNull();
+  });
+});

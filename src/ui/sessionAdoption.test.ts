@@ -1,7 +1,8 @@
 import { DefaultedSessionManager } from './testing/launchDefaults.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type RestoredSession,
+  type SessionCloseInfo,
   type SessionTerminal,
   type TerminalHost,
 } from './session.js';
@@ -15,7 +16,7 @@ import type { AgentAdapter } from '../agent/adapter.js';
 interface RecordedTerminal extends SessionTerminal {
   shown: number;
   disposed: boolean;
-  closeHandler?: (exitCode?: number) => void;
+  closeHandler?: (info: SessionCloseInfo) => void;
 }
 
 function recordedTerminal(): RecordedTerminal {
@@ -28,7 +29,7 @@ function recordedTerminal(): RecordedTerminal {
     sendText: () => {},
     dispose: () => {
       terminal.disposed = true;
-      terminal.closeHandler?.();
+      terminal.closeHandler?.({});
     },
     onDidClose: (handler) => {
       terminal.closeHandler = handler;
@@ -278,5 +279,86 @@ describe('recovery superseded by an adopted terminal', () => {
     expect(outcome).toEqual({ kind: 'adopted' });
     expect(disposed).toBe(false);
     expect(recoveryOutcomeDisposition(outcome)).toBe('ready');
+  });
+});
+
+describe('adopted ssh session close stop (D830)', () => {
+  const managerWithWarn = (host: TerminalHost, warnings: string[]) =>
+    new DefaultedSessionManager(
+      host, channelFor, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      (m) => warnings.push(m),
+    );
+
+  it('a late-adopted terminal stops the remote agent on an intended close only', async () => {
+    const { host } = hostWith([]);
+    const warnings: string[] = [];
+    const debug: string[] = [];
+    const mgr = managerWithWarn(host, warnings);
+    const stop = vi.fn(async () => 'stopped' as const);
+    const stopFor = vi.fn((id: number) => (id === 7 ? stop : undefined));
+    mgr.setAdoptedRemoteStop(stopFor, (m) => debug.push(m));
+    const late = restoredSession(7, 'old-launch');
+
+    expect(mgr.adoptLateSession(late, () => 'resume')).toEqual({ kind: 'adopted', disposition: 'resume' });
+    expect(stopFor).toHaveBeenCalledWith(7);
+
+    late.terminal.closeHandler?.({ code: 0, reason: 'user' });
+    await vi.waitFor(() => expect(debug).toEqual(['[ssh] ticket 7: remote stop on close: stopped']));
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(warnings).toEqual([]);
+  });
+
+  it('a late-adopted terminal keeps the agent on a process close and warns on an unknown one', () => {
+    const warnings: string[] = [];
+    const stop = vi.fn(async () => 'stopped' as const);
+    for (const reason of ['process', 'unknown'] as const) {
+      const { host } = hostWith([]);
+      const mgr = managerWithWarn(host, warnings);
+      mgr.setAdoptedRemoteStop(() => stop);
+      const late = restoredSession(7, 'old-launch');
+      mgr.adoptLateSession(late, () => 'resume');
+      late.terminal.closeHandler?.({ reason });
+    }
+    expect(stop).not.toHaveBeenCalled();
+    expect(warnings).toEqual(['[ssh] ticket 7 closed for an unknown reason; the remote agent keeps running']);
+  });
+
+  it('a revived terminal adopted on reconcile stops the remote agent on an intended close', async () => {
+    const revived = restoredSession(8, 'launch-8');
+    const { host } = hostWith([revived]);
+    const warnings: string[] = [];
+    const mgr = managerWithWarn(host, warnings);
+    const stop = vi.fn(async () => {
+      throw new Error('ssh down');
+    });
+    mgr.setAdoptedRemoteStop((id) => (id === 8 ? stop : undefined));
+
+    expect(mgr.reconcileRestoredSessions(() => 'resume')).toEqual({ resume: [8], idle: [] });
+    revived.terminal.closeHandler?.({ reason: 'extension' });
+
+    await vi.waitFor(() => expect(warnings).toEqual(['[ssh] ticket 8: remote stop on close failed: ssh down']));
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('no resolver, no stop, or a throwing resolver never blocks the adoption', () => {
+    const warnings: string[] = [];
+    // No resolver bound at all.
+    const plain = hostWith([]);
+    const none = managerWithWarn(plain.host, warnings);
+    const first = restoredSession(7, 'a');
+    expect(none.adoptLateSession(first, () => 'resume')).toEqual({ kind: 'adopted', disposition: 'resume' });
+    first.terminal.closeHandler?.({ reason: 'user' });
+
+    // A resolver that throws: a WARN, and the terminal is still adopted.
+    const throwing = managerWithWarn(hostWith([]).host, warnings);
+    throwing.setAdoptedRemoteStop(() => {
+      throw new Error('no placement');
+    });
+    const second = restoredSession(9, 'b');
+    expect(throwing.adoptLateSession(second, () => 'resume')).toEqual({ kind: 'adopted', disposition: 'resume' });
+    expect(throwing.isOpen(9)).toBe(true);
+    second.terminal.closeHandler?.({ reason: 'user' });
+
+    expect(warnings).toEqual(['[ssh] ticket 9: no remote stop for the adopted session: no placement']);
   });
 });

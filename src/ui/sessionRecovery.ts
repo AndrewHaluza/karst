@@ -315,7 +315,12 @@ export async function resumeRestoredSession(
 }
 
 export interface RecoverySessions extends SessionLiveness {
-  disposeSession(ticketId: number): void;
+  /**
+   * Dispose the failed generation. `{ reason: 'recovery' }` marks karst's own
+   * disposal (D830): a remote agent is KEPT, because a transport failure may
+   * have caused the failed attach while the tmux session still lives.
+   */
+  disposeSession(ticketId: number, opts?: { readonly reason?: 'replace' | 'recovery' }): void;
 }
 
 /**
@@ -343,7 +348,10 @@ export async function recoverSession(
   ) {
     lifecycle.retire(ticketId);
     try {
-      sessions.disposeSession(ticketId);
+      // D830: a FAILED attach never proves the remote session is dead (a dropped
+      // transport leaves tmux running), so recovery keeps it: no kill, no
+      // pendingStop. The user's Stop, a close of the ticket, or Forget ends it.
+      sessions.disposeSession(ticketId, { reason: 'recovery' });
     } catch (error) {
       if (outcome.kind === 'interrupted') {
         return { ...outcome, cleanupError: error };

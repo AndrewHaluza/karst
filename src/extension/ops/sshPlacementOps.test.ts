@@ -44,6 +44,8 @@ describe('blockedSshRunner (D826)', () => {
     await expect(runner.prepareInteractive!({} as never)).rejects.toThrow(REASON);
     expect(() => runner.placeInteractive({} as never)).toThrow(REASON);
     expect(await runner.oomReport!()).toBe(REASON);
+    // D830: an unconfirmed or unbuilt remote never gets a stop.
+    expect(await runner.stopRemoteSession!()).toBe('untrusted');
   });
 
   it('never proves the sandbox absent: hasSandbox is true, the probe is unknown', async () => {

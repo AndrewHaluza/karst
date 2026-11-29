@@ -11,6 +11,7 @@
  */
 
 import * as vscode from 'vscode';
+import { sessionCloseReasonOf, type SessionCloseInfo, type SessionTerminal } from './session.js';
 
 /** Wire a terminal's close to `handler`, with its exit code, exactly once. */
 export function observeTerminalClose(
@@ -23,4 +24,40 @@ export function observeTerminalClose(
       handler(closed.exitStatus?.code);
     }
   });
+}
+
+/**
+ * The `SessionTerminal` form of the same observation (D830): the exit code AND
+ * why VS Code closed the terminal, so `sshCloseStopsAgent` can tell an intended
+ * close (`user`/`extension`) from a detach, a shutdown or a disposal karst
+ * itself initiated. A revived terminal often reports no `exitStatus` at all:
+ * `reason` is then absent and the remote agent is kept.
+ */
+export function observeSessionTerminalClose(
+  terminal: vscode.Terminal,
+  handler: (info: SessionCloseInfo) => void,
+): void {
+  const sub = vscode.window.onDidCloseTerminal((closed) => {
+    if (closed !== terminal) return;
+    sub.dispose();
+    const exit = closed.exitStatus;
+    if (exit === undefined) {
+      handler({});
+      return;
+    }
+    handler({
+      ...(exit.code !== undefined ? { code: exit.code } : {}),
+      reason: sessionCloseReasonOf(exit.reason),
+    });
+  });
+}
+
+/** `SessionTerminal` over a real VS Code terminal. */
+export function wrapSessionTerminal(terminal: vscode.Terminal): SessionTerminal {
+  return {
+    show: (preserveFocus) => terminal.show(preserveFocus),
+    sendText: (text, addNewLine = true) => terminal.sendText(text, addNewLine),
+    dispose: () => terminal.dispose(),
+    onDidClose: (handler) => observeSessionTerminalClose(terminal, handler),
+  };
 }

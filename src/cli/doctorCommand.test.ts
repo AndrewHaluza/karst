@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { openStore } from '../store/db.js';
 import { formatDoctorBytes } from '../doctor/formatBytes.js';
 import { STORAGE_WARN_BYTES } from '../doctor/storageCheck.js';
-import { DoctorExit, parseDoctorArgs, runDoctorCommand, type GitHealthProbe, type ListSandboxes, type SandboxProbe, type StorageUsageProbe } from './doctorCommand.js';
+import { DoctorExit, parseDoctorArgs, recordedProjectStrays, runDoctorCommand, type GitHealthProbe, type ListSandboxes, type SandboxProbe, type StorageUsageProbe } from './doctorCommand.js';
 import { fakeSshProcess, type FakeSshProcess } from '../agent/ssh/fakeSshProcess.js';
 import { remoteTrustKey } from '../agent/ssh/remoteTrust.js';
 import { sshProjectPrefix } from '../agent/ssh/sshNames.js';
@@ -279,6 +279,65 @@ describe('karst doctor sandbox orphans (arch:AC-32)', () => {
     expect(checks.filter((c) => c.id.startsWith('state.sandbox-stray.'))).toEqual([
       expect.objectContaining({ id: 'state.sandbox-stray.devbox.karst-ab12cd34-2-claude', status: 'warn' }),
     ]);
+  });
+
+  describe('a recorded stray of a remote that does not list (D830)', () => {
+    const INSTALL = '0123456789abcdef0123456789abcdef';
+    /** A globalStorage dir with an install id and the given ssh-strays.json records. */
+    const storage = (records: unknown[]): string => {
+      const dir = mkdtempSync(join(tmpdir(), 'doctor-strays-'));
+      mkdirSync(join(dir, 'ssh'));
+      writeFileSync(join(dir, 'ssh', 'install-id'), `${INSTALL}\n`);
+      writeFileSync(join(dir, 'ssh-strays.json'), JSON.stringify(records), { mode: 0o600 });
+      return dir;
+    };
+    const record = (path: string, remote = 'devbox') => ({ remote, path, ticketId: 7, forgottenAt: '2026-11-29T00:00:00.000Z' });
+
+    it('the doctor lists the record of an undeclared remote, once, and never as an orphan', async () => {
+      const dir = storage([]);
+      const manifestPath = join(dir, 'karst.yml');
+      writeFileSync(manifestPath, `${MANIFEST}agentBackend: sbx\n`);
+      const name = `${sshProjectPrefix(manifestPath, INSTALL)}-7-claude`;
+      writeFileSync(join(dir, 'ssh-strays.json'), JSON.stringify([record(`/srv/karst/${name}`), record(name)]), { mode: 0o600 });
+      const list = vi.fn(async () => ({ sandboxes: [], errors: [] }));
+      try {
+        await runDoctorCommand(seed(), join(dir, 'karst.db'), manifestPath, ['doctor', '--json', '--area', 'state'], {}, list);
+        throw new Error('expected DoctorExit');
+      } catch (e) {
+        const checks = (JSON.parse((e as DoctorExit).output).checks as { id: string; status: string; detail: string }[]);
+        expect(checks.filter((c) => c.id.startsWith('state.sandbox-stray.'))).toEqual([
+          expect.objectContaining({ id: `state.sandbox-stray.devbox.${name}`, status: 'warn', detail: `forgotten remote workspace ${name} on devbox (ticket 7)` }),
+        ]);
+        expect(checks.some((c) => c.id.startsWith('state.sandbox-orphan.'))).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('recordedProjectStrays keeps only this project, by the name prefix', async () => {
+      const root = '/p/karst.yml';
+      const mine = `${sshProjectPrefix(root, INSTALL)}-7-claude`;
+      const other = `${sshProjectPrefix('/q/karst.yml', INSTALL)}-7-claude`;
+      const dir = storage([record(`/srv/karst/${mine}`), record(`/srv/karst/${other}`), record(mine, 'gone')]);
+      try {
+        expect(await recordedProjectStrays(dir, root)).toEqual([
+          { name: mine, ticketId: 7, remote: 'devbox' },
+          { name: mine, ticketId: 7, remote: 'gone' },
+        ]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('recordedProjectStrays lists nothing without an install id', async () => {
+      const dir = storage([record('/srv/karst/karst-00000000-7-claude')]);
+      rmSync(join(dir, 'ssh', 'install-id'));
+      try {
+        expect(await recordedProjectStrays(dir, '/p/karst.yml')).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   it('state: git health reports each distinct common dir once', async () => {

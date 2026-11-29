@@ -7,6 +7,7 @@ import {
   parsePgid,
   readExitScript,
   readPgidScript,
+  sweepScript,
   verdictFromExitFile,
   verdictFromStderr,
 } from './sshGateScript.js';
@@ -34,6 +35,9 @@ const SMALL_STDOUT_BYTES = 4096;
 
 /** The bound of one follow-up ssh call (exit file, pgid, kill); the kill adds its grace. */
 const REMOTE_STEP_TIMEOUT_MS = 60_000;
+
+/** The 5 s KILL settle of `sweepScript`, plus a margin for the sleep loop. */
+const KILL_SETTLE_MARGIN_SECONDS = 10;
 
 export interface SshGateContext {
   readonly ssh: SshProcess;
@@ -82,17 +86,22 @@ function remoteRun(ctx: SshGateContext, script: string): Promise<{ code: number;
 /**
  * Kill one remote gate by its recorded process group. The local ssh kill does
  * not reach the remote group, so a timeout, an abort and `stop` all use this.
+ *
+ * D830, edit 9: a FAILED kill (a transport drop, a group that survives KILL)
+ * leaves the pgid file in place on purpose — `killGateScript` keeps it, and a
+ * read that never reached the remote removed nothing — so the NEXT pre-gate
+ * sweep (edit 8) retries the kill before it lets a second gate start.
  */
 export async function killRemoteGate(ctx: SshGateContext, runId: string): Promise<void> {
   const read = await remoteRun(ctx, readPgidScript(ctx.workspace, runId));
   const pgid = read.code === 0 ? parsePgid(read.stdout) : undefined;
   if (pgid === undefined) {
-    ctx.debug?.(`[ssh ${ctx.remoteName}] gate ${runId}: no live process group to kill`);
+    ctx.debug?.(`[ssh ${ctx.remoteName}] gate ${runId}: no live process group to kill${read.code === 0 ? '' : ` (pgid read exited ${String(read.code)}, the file stays for the next sweep)`}`);
     return;
   }
   ctx.debug?.(`[ssh ${ctx.remoteName}] gate ${runId}: kill -TERM -${String(pgid)}`);
   const killed = await remoteRun(ctx, killGateScript(ctx.workspace, runId, pgid, ctx.killGraceSeconds));
-  if (killed.code !== 0) ctx.debug?.(`[ssh ${ctx.remoteName}] gate ${runId}: kill exited ${String(killed.code)}: ${lastLine(killed.stderr)}`);
+  if (killed.code !== 0) ctx.debug?.(`[ssh ${ctx.remoteName}] gate ${runId}: kill exited ${String(killed.code)}, the pgid file stays for the next sweep: ${lastLine(killed.stderr)}`);
 }
 
 type MappedCwd = { readonly ok: true; readonly cwd: string } | { readonly ok: false; readonly reason: string };
@@ -158,12 +167,48 @@ async function verdict(ctx: SshGateContext, runId: string, localCode: number, st
   return { ok: false, reason: `ssh ${ctx.remoteName}: the gate left no exit record (ssh exit ${String(localCode)})${tail === '' ? '' : `: ${tail}`}` };
 }
 
+type SweepResult = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+
+/**
+ * D830, edit 8: the pre-gate orphan sweep. Before the gate starts, kill every
+ * gate group of THIS sandbox whose run id is not live in this window's registry
+ * (`sweepScript`), so a gate never runs beside one that a failed abort left
+ * behind. The sweep runs BEFORE the new run id is added, so it cannot kill the
+ * gate that is about to start, and it never kills a live id (the other lane of
+ * the same ticket). The verdict is the gate runner's infrastructure verdict: a
+ * refused or unreachable sweep is `spawnFailed` (no exit code, no pass, no
+ * normal fail), the same path a transport failure takes today.
+ */
+async function sweepBeforeGate(ctx: SshGateContext): Promise<SweepResult> {
+  const script = sweepScript(ctx.workspace, [...ctx.registry.live(ctx.registryKey)], ctx.killGraceSeconds);
+  // TERM grace, the 5 s KILL settle and a margin on top of the step bound.
+  const timeoutMs = REMOTE_STEP_TIMEOUT_MS + (ctx.killGraceSeconds + KILL_SETTLE_MARGIN_SECONDS) * 1000;
+  let out: { readonly code: number; readonly stderr: string; readonly transport: boolean };
+  try {
+    const r = await ctx.ssh.run(sshArgv(ctx.remote, ctx.controlDir, script), {
+      maxStdoutBytes: SMALL_STDOUT_BYTES,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    out = { code: r.code, stderr: r.stderr, transport: r.transport === true };
+  } catch (err) {
+    out = { code: 1, stderr: err instanceof Error ? err.message : String(err), transport: true };
+  }
+  if (out.transport) return { ok: false, reason: `ssh remote ${ctx.remoteName} unreachable: earlier gate may still run` };
+  if (out.code !== 0) {
+    ctx.debug?.(`[ssh ${ctx.remoteName}] pre-gate orphan sweep failed (exit ${String(out.code)}): ${lastLine(out.stderr)}`);
+    return { ok: false, reason: `ssh remote ${ctx.remoteName}: earlier gate may still run` };
+  }
+  return { ok: true };
+}
+
 export function sshRunGate(ctx: SshGateContext): GateProcessRunner {
   return async (command, args, cwd, gateOpts?: RunProcessOptions): Promise<ProcessOutcome> => {
     const mapped = mapCwd(ctx, cwd);
     if (!mapped.ok) return { kind: 'spawnFailed', message: mapped.reason, output: '' };
     const extra = mapEnvFile(ctx, gateOpts?.envFile);
     if (!extra.ok) return { kind: 'spawnFailed', message: extra.reason, output: '' };
+    const swept = await sweepBeforeGate(ctx);
+    if (!swept.ok) return { kind: 'spawnFailed', message: swept.reason, output: '' };
     const runId = assertRunId(ctx.newRunId());
     const script = gateScript({
       workspace: ctx.workspace,

@@ -45,6 +45,8 @@ export function routeAction(
       return actions.sandboxStop();
     case 'sandbox-remove':
       return actions.sandboxRemove();
+    case 'sandbox-forget':
+      return actions.sandboxForget();
     case 'sandbox-carry':
       return actions.sandboxCarry();
     case 'sandbox-stash-update':

@@ -4,6 +4,7 @@ import { resolveDockerMemoryLimits, type SandboxMemoryConfig } from '../../agent
 import { linuxUser } from '../../agent/docker/resolveDocker.js';
 import type { LinuxUser } from '../../agent/docker/dockerRunArgs.js';
 import { isRemoteTrusted, readRemoteTrust } from '../../agent/ssh/remoteTrust.js';
+import { addPendingStop } from '../../agent/ssh/sshPending.js';
 import { ensureSshControlDir, sshControlDir, type SshControlResult } from '../../agent/ssh/sshControlDir.js';
 import { createSshDockerSessionRunner } from '../../agent/ssh/sshDockerRunner.js';
 import { sshDockerProcess } from '../../agent/ssh/sshDockerProcess.js';
@@ -104,14 +105,16 @@ export function sshRunnerFor(deps: SshRunnerDeps | undefined, placement: TicketP
   const name = target.remote;
   if (deps === undefined) return blockedSshRunner(SSH_DEPS_MISSING);
   const def = deps.remotes()?.[name];
-  if (def === undefined) return blockedSshRunner(`ssh remote ${name} not in karst.yml`);
+  // D830 part A step 3: every later refusal keeps the close stop for the next launch.
+  const refuse = refuseKeepingStop(deps, def, name, target.sandboxName, ticket.ticketId);
+  if (def === undefined) return refuse(`ssh remote ${name} not in karst.yml`);
   // Trust before anything else that could reach the remote (D553 contract C1).
-  if (!isRemoteTrusted(readRemoteTrust(deps.globalStorageDir, deps.warn), name, def)) return blockedSshRunner(`ssh remote ${name} not confirmed`);
+  if (!isRemoteTrusted(readRemoteTrust(deps.globalStorageDir, deps.warn), name, def)) return refuse(`ssh remote ${name} not confirmed`);
   const installId = deps.installId();
-  if (installId === undefined) return blockedSshRunner('ssh: the karst install id is not available');
+  if (installId === undefined) return refuse('ssh: the karst install id is not available');
   const core = placement.core ?? '';
-  if (!SANDBOX_NAME_RE.test(target.sandboxName)) return blockedSshRunner(`ssh: invalid sandbox name ${JSON.stringify(target.sandboxName)}`);
-  if (ticket.hostWorktreePath === undefined || ticket.hostWorktreePath === '') return blockedSshRunner(`ssh: ticket ${String(ticket.ticketId)} has no worktree`);
+  if (!SANDBOX_NAME_RE.test(target.sandboxName)) return refuse(`ssh: invalid sandbox name ${JSON.stringify(target.sandboxName)}`);
+  if (ticket.hostWorktreePath === undefined || ticket.hostWorktreePath === '') return refuse(`ssh: ticket ${String(ticket.ticketId)} has no worktree`);
   const controlDir = deps.controlDir ?? sshControlDir();
   const projectPrefix = sshProjectPrefix(ticket.projectRoot, installId);
   // Captured here: a closure below cannot rely on the narrowing of a property.
@@ -119,8 +122,8 @@ export function sshRunnerFor(deps: SshRunnerDeps | undefined, placement: TicketP
   const ssh = deps.ssh ?? NODE_SSH_PROCESS;
   // Resolved once: every docker rebuild (`withRemoteDockerUser`) shares one registry.
   const tunnels = deps.tunnels ?? defaultSshTunnels(ssh, deps);
-  // `warn` goes only to the tunnel registry above: a runner given `tunnels` reads no `warn`.
-  const log = { ...(deps.info ? { info: deps.info } : {}), ...(deps.debug ? { debug: deps.debug } : {}) };
+  // The direct runner's INFO/WARN/DEBUG sinks: the WARN records a failed close stop (D830).
+  const log = { ...(deps.info ? { info: deps.info } : {}), ...(deps.warn ? { warn: deps.warn } : {}), ...(deps.debug ? { debug: deps.debug } : {}) };
   if (def.mode === 'docker') {
     // The remote image ships opencode v1 and v2 only (D822): no claude, no codex, no agy.
     if (!isSshDockerCore(core)) return blockedSshRunner(sshDockerCoreRefusal(core));
@@ -140,7 +143,7 @@ export function sshRunnerFor(deps: SshRunnerDeps | undefined, placement: TicketP
       ...(deps.gateProcess ? { gateProcess: deps.gateProcess } : {}), ...(deps.debug ? { debug: deps.debug } : {}),
     });
     const runner = withRemoteDockerUser(build(undefined), build, () => remoteDockerUser(ssh, def, controlDir));
-    return withControlDir(runner, () => (deps.ensureControlDir ?? ensureSshControlDir)(controlDir));
+    return withControlDir(runner, () => (deps.ensureControlDir ?? ensureSshControlDir)(controlDir), refuse);
   }
   if (!isSshCore(core)) return blockedSshRunner(`${core === '' ? 'no core' : core}: ssh backend unsupported`);
   const runner = createSshSessionRunner({
@@ -154,7 +157,29 @@ export function sshRunnerFor(deps: SshRunnerDeps | undefined, placement: TicketP
     tunnels, ...log,
     ...(deps.gateProcess ? { gateProcess: deps.gateProcess } : {}),
   });
-  return withControlDir(runner, () => (deps.ensureControlDir ?? ensureSshControlDir)(controlDir));
+  return withControlDir(runner, () => (deps.ensureControlDir ?? ensureSshControlDir)(controlDir), refuse);
+}
+
+/**
+ * The refusing runner of one placement whose close stop the next launch replays.
+ * Its `stopRemoteSession` WARNs and records a `pendingStop` (D830 part A step 3),
+ * because no ssh runs. A `mode: docker` remote has no close stop and no replay,
+ * and an invalid name can never be replayed, so neither records anything.
+ */
+function refuseKeepingStop(
+  deps: SshRunnerDeps,
+  def: RemoteDef | undefined,
+  remote: string,
+  sandboxName: string,
+  ticketId: number,
+): (reason: string) => SessionRunner {
+  if (def?.mode === 'docker' || !SANDBOX_NAME_RE.test(sandboxName)) return (reason) => blockedSshRunner(reason);
+  return (reason) => blockedSshRunner(reason, {
+    recordStop: async () => {
+      deps.warn?.(`${reason}: the remote agent of ticket ${String(ticketId)} on '${remote}' was not stopped. Karst stops it before the next launch.`);
+      await addPendingStop(deps.globalStorageDir, { ticketId, sandboxName }, deps.warn);
+    },
+  });
 }
 
 /**
@@ -189,6 +214,8 @@ export function sshDockerKillContextFor(
 const REMOTE_OPS = [
   'sync', 'refresh', 'fetchClone', 'diff', 'shellCommand', 'stop', 'dispose', 'rebuild', 'hasSandbox', 'probeSandbox',
   'oomReport', 'ensureWritable', 'ensureCloneReady', 'prepareInteractive', 'runGate', 'linkTranscripts',
+  // D830: the intended-close stop of the remote agent.
+  'stopRemoteSession',
   // `mode: docker` remote ops (D822): a setup window, a port relay, a service env
   // file and the host-service allow all reach the remote daemon.
   'setupWindow', 'canHostServices', 'stopServices', 'publishPort', 'unpublishPort', 'listPorts', 'allowHostPorts',
@@ -272,9 +299,10 @@ function withRemoteDockerUser(
  * Every ssh argv names `<controlDir>/%C`, and `resolveSsh` checks that the dir
  * is private (no planted symlink) before the first ssh. A host step has no
  * resolve, so the first remote op of this runner runs the same check; a failed
- * check refuses that op with the reason, through `blockedSshRunner`.
+ * check refuses that op with the reason, through `refuse` (a refused close
+ * stop is kept as a `pendingStop`, D830).
  */
-function withControlDir(runner: SessionRunner, ensure: () => Promise<SshControlResult>): SessionRunner {
+function withControlDir(runner: SessionRunner, ensure: () => Promise<SshControlResult>, refuse: (reason: string) => SessionRunner): SessionRunner {
   let ready: Promise<SshControlResult> | undefined;
   const check = (): Promise<SshControlResult> => {
     const pending = ready ?? ensure();
@@ -292,7 +320,7 @@ function withControlDir(runner: SessionRunner, ensure: () => Promise<SshControlR
     guarded[key] = async (...args: unknown[]): Promise<unknown> => {
       const control = await check().catch((err: unknown) => ({ ok: false as const, reason: err instanceof Error ? err.message : String(err) }));
       if (control.ok) return op(...args);
-      return (blockedSshRunner(control.reason)[key] as AnyOp)(...args);
+      return (refuse(control.reason)[key] as AnyOp)(...args);
     };
   }
   return { ...runner, ...(guarded as Partial<SessionRunner>) };

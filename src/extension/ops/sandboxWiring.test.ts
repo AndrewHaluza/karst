@@ -16,10 +16,39 @@ import { createGraphRun } from '../../store/graph/graphRuns.js';
 import type { SessionRunner } from '../../agent/sessionRunner.js';
 import { fakeSshProcess, type FakeSshProcess } from '../../agent/ssh/fakeSshProcess.js';
 import { fakeSshPlacement, fakeSshRunnerDeps, fakeTrustDir, FAKE_INSTALL_ID, FAKE_REMOTE } from './fakeSshRunnerDeps.js';
-import { SSH_STRAYS_FILE } from '../../agent/ssh/sshStrays.js';
+import { SSH_STRAYS_FILE, readSshStrays } from '../../agent/ssh/sshStrays.js';
 import { sshProjectPrefix } from '../../agent/ssh/sshNames.js';
 import { sshControlPath } from '../../agent/ssh/sshProcess.js';
 import { REMOVE_FOREIGN } from './sandboxForeignOps.js';
+import { forgetRemoteWorkspaceOp, FORGET_UNREACHABLE_MS } from './sandboxLifecycleOps.js';
+import { returningStraysOp } from './sshStrayReturnOps.js';
+import { confirmRemoteTrust } from './sshTrustOps.js';
+import { dropPendingStop } from '../../agent/ssh/sshPending.js';
+import { stopSshBridgeForwarder } from '../../agent/ssh/sshBridge.js';
+import { NODE_SSH_PROCESS } from '../../agent/ssh/sshProcess.js';
+import { NODE_SBX_PROCESS } from '../../agent/sbx/sbxProcess.js';
+
+// D830 seams: call-through spies, so a test can read the deps the wiring hands over.
+vi.mock('./sandboxLifecycleOps.js', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('./sandboxLifecycleOps.js')>();
+  return { ...orig, forgetRemoteWorkspaceOp: vi.fn(orig.forgetRemoteWorkspaceOp) };
+});
+vi.mock('./sshStrayReturnOps.js', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('./sshStrayReturnOps.js')>();
+  return { ...orig, returningStraysOp: vi.fn(orig.returningStraysOp) };
+});
+vi.mock('./sshTrustOps.js', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('./sshTrustOps.js')>();
+  return { ...orig, confirmRemoteTrust: vi.fn(orig.confirmRemoteTrust) };
+});
+vi.mock('../../agent/ssh/sshPending.js', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../agent/ssh/sshPending.js')>();
+  return { ...orig, dropPendingStop: vi.fn(orig.dropPendingStop) };
+});
+vi.mock('../../agent/ssh/sshBridge.js', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../agent/ssh/sshBridge.js')>();
+  return { ...orig, stopSshBridgeForwarder: vi.fn(orig.stopSshBridgeForwarder) };
+});
 
 let store: Store;
 let id: number;
@@ -1139,6 +1168,56 @@ describe('makeSandboxWiring.recordLaunchPlacement (D245)', () => {
     expect(getPlacement(store, t)).toEqual(sbxP);
     expect(w).toBeDefined();
   });
+  it('a new ssh placement for the same <remote>/<name> drops its open stray record (D830)', async () => {
+    const t = createTicket(store, { key: 'K-23', title: 'n' }).id;
+    const trustDir = fakeTrustDir();
+    const placement = fakeSshPlacement(t);
+    writeFileSync(join(trustDir, SSH_STRAYS_FILE), JSON.stringify([{
+      remote: 'devbox', path: `${FAKE_REMOTE.remoteDir}/${placement.sandboxName!.split('/')[1]}`, ticketId: t, forgottenAt: '2026-01-02T03:04:05.000Z',
+    }]));
+    const ssh = fakeSshProcess();
+    const { w } = wiring({
+      proc: fakeSbxProcess(), projectRoot: () => '/p/karst.yml', backendOn: () => true, projectId: () => undefined,
+      owned: new Set([t]), sshRunner: fakeSshRunnerDeps(ssh, { globalStorageDir: trustDir }),
+    });
+    expect(w.recordLaunchPlacement(t, placement, 'claude')).toBe(true);
+    await vi.waitFor(() => expect(readSshStrays(trustDir)).toEqual([]));
+  });
+  /** An open stray record for ticket `t`'s fake ssh workspace, and the record list. */
+  const strayDir = (t: number) => {
+    const trustDir = fakeTrustDir();
+    const records = [{ remote: 'devbox', path: `${FAKE_REMOTE.remoteDir}/${fakeSshPlacement(t).sandboxName!.split('/')[1]}`, ticketId: t, forgottenAt: '2026-01-02T03:04:05.000Z' }];
+    writeFileSync(join(trustDir, SSH_STRAYS_FILE), JSON.stringify(records));
+    return { trustDir, records };
+  };
+  const recordWith = (t: number, placement: Parameters<ReturnType<typeof makeSandboxWiring>['recordLaunchPlacement']>[1], sshRunner?: SandboxWiringInput['sshRunner']) => {
+    const { w } = wiring({
+      proc: fakeSbxProcess(), projectRoot: () => '/p/karst.yml', backendOn: () => true, projectId: () => undefined,
+      owned: new Set([t]), ...(sshRunner === undefined ? {} : { sshRunner }),
+    });
+    return w.recordLaunchPlacement(t, placement, 'claude');
+  };
+  it('a non-ssh placement with an ssh runner records and reads no stray record (D830)', () => {
+    const t = createTicket(store, { key: 'K-24', title: 'n' }).id;
+    const { trustDir, records } = strayDir(t);
+    expect(recordWith(t, sbxP, fakeSshRunnerDeps(fakeSshProcess(), { globalStorageDir: trustDir }))).toBe(true);
+    expect(getPlacement(store, t)).toEqual(sbxP);
+    expect(readSshStrays(trustDir)).toEqual(records);
+  });
+  it('an ssh placement with no ssh runner records and drops nothing (D830)', () => {
+    const t = createTicket(store, { key: 'K-25', title: 'n' }).id;
+    expect(recordWith(t, fakeSshPlacement(t))).toBe(true);
+    expect(getPlacement(store, t)).toEqual(fakeSshPlacement(t));
+  });
+  it('an ssh placement whose remote is not declared keeps the stray record (D830)', async () => {
+    const t = createTicket(store, { key: 'K-26', title: 'n' }).id;
+    for (const remotes of [() => undefined, () => ({ other: FAKE_REMOTE })]) {
+      const { trustDir, records } = strayDir(t);
+      expect(recordWith(t, fakeSshPlacement(t), fakeSshRunnerDeps(fakeSshProcess(), { globalStorageDir: trustDir, remotes }))).toBe(true);
+      await new Promise((r) => setTimeout(r, 5));
+      expect(readSshStrays(trustDir)).toEqual(records);
+    }
+  });
 });
 
 describe('makeSandboxWiring.recordGraphStartPlacement (T1286)', () => {
@@ -1439,6 +1518,21 @@ describe('makeSandboxWiring ssh lifecycle: palette, idle and recovery (D824)', (
     await expect(forgottenRefusals(a, projectId, undeclared)).resolves.toEqual([]);
   });
 
+  it('palette Remove refuses a stray record that names the bare workspace or a remoteDir with trailing slashes (D830)', async () => {
+    const { projectId, a } = liveSsh();
+    const refusal = `The remote workspace of T${a} · S-1 "ssh ticket" is forgotten. Delete it from the ticket.`;
+    const bare = fakeSshRunnerDeps(fakeSshProcess({}));
+    writeFileSync(join(bare.globalStorageDir, SSH_STRAYS_FILE), JSON.stringify([
+      { remote: 'devbox', path: nameOf(a), ticketId: a, forgottenAt: '2026-01-02T03:04:05.000Z' },
+    ]));
+    await expect(forgottenRefusals(a, projectId, bare)).resolves.toEqual([refusal]);
+    const slashed = fakeSshRunnerDeps(fakeSshProcess({}), { remotes: () => ({ devbox: { ...FAKE_REMOTE, remoteDir: `${FAKE_REMOTE.remoteDir}//` } }) });
+    writeFileSync(join(slashed.globalStorageDir, SSH_STRAYS_FILE), JSON.stringify([
+      { remote: 'devbox', path: `${FAKE_REMOTE.remoteDir}/${nameOf(a)}`, ticketId: a, forgottenAt: '2026-01-02T03:04:05.000Z' },
+    ]));
+    await expect(forgottenRefusals(a, projectId, slashed)).resolves.toEqual([refusal]);
+  });
+
   it('palette Remove of a ticket with no ssh placement reads no stray record', async () => {
     const { projectId } = liveSsh();
     const b = createTicket(store, { key: 'S-2', title: 'host ticket', projectId }).id;
@@ -1669,5 +1763,231 @@ describe('makeSandboxWiring ssh deps: stray sweep, foreign cleanup and the listi
     expect(list).toHaveLength(1);
     expect(list[0]!.args).toContain(`ControlPath=${sshControlPath(dir)}`);
     expect(debug).toHaveBeenCalledWith(`[ssh devbox] removed foreign workspace /srv/karst/${FOREIGN}`);
+  });
+});
+
+describe('makeSandboxWiring.forgetRemoteWorkspace binds the window seams (D830)', () => {
+  const forgetOp = vi.mocked(forgetRemoteWorkspaceOp);
+  /** Run Forget with a stubbed op and return the deps and target the wiring handed to it. */
+  async function forgetDeps(over: Partial<SandboxWiringInput> = {}) {
+    const { w, notify, choose } = wiring(over);
+    forgetOp.mockResolvedValueOnce(true);
+    await w.forgetRemoteWorkspace(id);
+    const [deps, t] = forgetOp.mock.calls.at(-1)!;
+    return { w, deps, t, notify, choose };
+  }
+
+  it('hands the lifecycle deps, the sync track and the target of the ticket', async () => {
+    const { deps, t, notify, choose } = await forgetDeps();
+    expect(deps).toMatchObject({ notify, choose, projectRoot: '/p/karst.yml' });
+    expect(typeof deps.onRewritten).toBe('function');
+    expect(typeof deps.conflictBaseRef).toBe('function');
+    expect(t.ticketId).toBe(id);
+  });
+
+  it('with an ssh runner: remotes and trust dir come from it; without one they are undefined', async () => {
+    const sshRunner = fakeSshRunnerDeps(fakeSshProcess());
+    const withSsh = (await forgetDeps({ sshRunner })).deps.forget;
+    expect(withSsh.remotes()).toEqual({ devbox: FAKE_REMOTE });
+    expect(withSsh.trustDir()).toBe(sshRunner.globalStorageDir);
+    const none = (await forgetDeps()).deps.forget;
+    expect(none.remotes()).toBeUndefined();
+    expect(none.trustDir()).toBeUndefined();
+    expect(none.dropPendingStop).toBeUndefined();
+    expect(none.confirmRemote).toBeUndefined();
+    await expect(none.closeTunnels!('devbox', 'n', id)).resolves.toBeUndefined();
+  });
+
+  it('roundRunning is true only when the driver says true', async () => {
+    expect((await forgetDeps({ driverRunning: (t) => t === id })).deps.forget.roundRunning!(id)).toBe(true);
+    expect((await forgetDeps({ driverRunning: () => false })).deps.forget.roundRunning!(id)).toBe(false);
+    expect((await forgetDeps()).deps.forget.roundRunning!(id)).toBe(false);
+  });
+
+  it('clearPlacement and clearSession write the store; stopBridgeForwarder stops the ticket forwarder', async () => {
+    recordPlacement(store, id, fakeSshPlacement(id), 'claude');
+    const { forget } = (await forgetDeps()).deps;
+    forget.clearPlacement(id);
+    expect(getPlacement(store, id)).toBeNull();
+    forget.clearSession(id);
+    expect(getTicket(store, id).sessionId).toBeNull();
+    const stop = vi.mocked(stopSshBridgeForwarder);
+    stop.mockClear();
+    await forget.stopBridgeForwarder!(id);
+    expect(stop).toHaveBeenCalledWith(id);
+  });
+
+  it('closeTunnels closes the sandbox tunnels, then releases the ticket on its remote', async () => {
+    const calls: string[] = [];
+    const tunnels = {
+      closeSandbox: vi.fn(async (name: string) => { calls.push(`close ${name}`); }),
+      releaseTicket: vi.fn(async (remote: string, t: number) => { calls.push(`release ${remote} ${String(t)}`); }),
+    };
+    const { forget } = (await forgetDeps({ sshRunner: fakeSshRunnerDeps(fakeSshProcess(), { tunnels: tunnels as never }) })).deps;
+    await forget.closeTunnels!('devbox', 'box-1', id);
+    expect(calls).toEqual(['close box-1', `release devbox ${String(id)}`]);
+    const { tunnels: _unused, ...noTunnels } = fakeSshRunnerDeps(fakeSshProcess());
+    const bare = (await forgetDeps({ sshRunner: noTunnels })).deps.forget;
+    await expect(bare.closeTunnels!('devbox', 'box-1', id)).resolves.toBeUndefined();
+  });
+
+  it('dropPendingStop forwards the trust dir, the entry and the debug sink', async () => {
+    const debug = vi.fn();
+    const sshRunner = fakeSshRunnerDeps(fakeSshProcess());
+    const drop = vi.mocked(dropPendingStop);
+    drop.mockResolvedValueOnce(undefined);
+    await (await forgetDeps({ sshRunner, debug })).deps.forget.dropPendingStop!(id, 'box-1');
+    expect(drop.mock.calls.at(-1)).toEqual([sshRunner.globalStorageDir, { ticketId: id, sandboxName: 'box-1' }, debug]);
+  });
+
+  it('confirmRemote asks with message and detail, allows only on "Allow", and warns through notify', async () => {
+    const sshRunner = fakeSshRunnerDeps(fakeSshProcess());
+    const choose = vi.fn(async () => 'Allow' as string | undefined);
+    const confirm = vi.mocked(confirmRemoteTrust);
+    confirm.mockResolvedValueOnce(true);
+    const { deps, notify } = await forgetDeps({ sshRunner, choose });
+    await deps.forget.confirmRemote!('devbox', FAKE_REMOTE);
+    const [cdeps, remote] = confirm.mock.calls.at(-1)!;
+    expect(remote).toEqual({ name: 'devbox', def: FAKE_REMOTE });
+    expect(cdeps.storageDir).toBe(sshRunner.globalStorageDir);
+    await expect(cdeps.confirm('Trust devbox?', 'host vm')).resolves.toBe(true);
+    expect(choose).toHaveBeenLastCalledWith('Trust devbox?\nhost vm', ['Allow']);
+    choose.mockResolvedValueOnce(undefined);
+    await expect(cdeps.confirm('m', 'd')).resolves.toBe(false);
+    cdeps.warn!('bad trust file');
+    expect(notify.warn).toHaveBeenCalledWith('bad trust file');
+  });
+
+  it('effectiveBackend prefers the injected reader', async () => {
+    const { forget } = (await forgetDeps({ effectiveBackendOf: () => 'ssh:devbox', projectBackendOf: () => 'sbx' })).deps;
+    expect(forget.effectiveBackend(id)).toBe('ssh:devbox');
+  });
+
+  it('effectiveBackend falls back to the project backend of the session core, then the agent core, then claude', async () => {
+    const projectBackendOf = vi.fn(() => 'sbx' as const);
+    const { forget } = (await forgetDeps({ projectBackendOf, sshRunner: fakeSshRunnerDeps(fakeSshProcess()) })).deps;
+    store.db.prepare("UPDATE tickets SET session_provider = 'codex', agent_provider = 'opencode' WHERE id = ?").run(id);
+    expect(forget.effectiveBackend(id)).toBe('sbx');
+    expect(projectBackendOf).toHaveBeenLastCalledWith('codex');
+    store.db.prepare('UPDATE tickets SET session_provider = NULL WHERE id = ?').run(id);
+    forget.effectiveBackend(id);
+    expect(projectBackendOf).toHaveBeenLastCalledWith('opencode');
+    store.db.prepare('UPDATE tickets SET agent_provider = NULL WHERE id = ?').run(id);
+    forget.effectiveBackend(id);
+    expect(projectBackendOf).toHaveBeenLastCalledWith('claude');
+  });
+
+  it('effectiveBackend is host with no project reader and no ssh runner', async () => {
+    expect((await forgetDeps()).deps.forget.effectiveBackend(id)).toBe('host');
+  });
+
+  it('keeps one probe memory per window across Forget calls', async () => {
+    const { w } = await forgetDeps();
+    const first = forgetOp.mock.calls.at(-1)![0].forget.probeMemory;
+    forgetOp.mockResolvedValueOnce(true);
+    await w.forgetRemoteWorkspace(id);
+    expect(first).toBeDefined();
+    expect(forgetOp.mock.calls.at(-1)![0].forget.probeMemory).toBe(first);
+  });
+});
+
+describe('makeSandboxWiring.returningStrays binds the window seams (D830 step 5d)', () => {
+  const returnOp = vi.mocked(returningStraysOp);
+  async function strayDeps(over: Partial<SandboxWiringInput> = {}) {
+    const { w, notify, choose } = wiring(over);
+    returnOp.mockResolvedValueOnce(3);
+    await expect(w.returningStrays()).resolves.toBe(3);
+    return { deps: returnOp.mock.calls.at(-1)![0], notify, choose };
+  }
+
+  it('with an ssh runner, debug and clock: every field comes from them', async () => {
+    const ssh = fakeSshProcess();
+    const host = fakeSbxProcess();
+    const sshRunner = fakeSshRunnerDeps(ssh, { host, controlDir: '/tmp/ctl/' });
+    const debug = vi.fn();
+    const now = (): number => 42;
+    const { deps, notify, choose } = await strayDeps({ sshRunner, debug, now });
+    expect(deps).toMatchObject({
+      projectRoot: '/p/karst.yml', trustDir: sshRunner.globalStorageDir, controlDir: '/tmp/ctl/',
+      sshRunnerDeps: sshRunner, choose, notify, debug, now,
+    });
+    expect(deps.ssh).toBe(ssh);
+    expect(deps.host).toBe(host);
+    expect(deps.remotes()).toEqual({ devbox: FAKE_REMOTE });
+    expect(deps.installId()).toBe(FAKE_INSTALL_ID);
+  });
+
+  it('with no ssh runner and no project root: empty dirs, node processes, and no optional fields', async () => {
+    const { deps } = await strayDeps({ projectRoot: () => undefined });
+    expect(deps.projectRoot).toBe('');
+    expect(deps.trustDir).toBe('');
+    expect(deps.remotes()).toBeUndefined();
+    expect(deps.installId()).toBeUndefined();
+    expect(deps.ssh).toBe(NODE_SSH_PROCESS);
+    expect(deps.host).toBe(NODE_SBX_PROCESS);
+    expect(Object.keys(deps).filter((k) => ['controlDir', 'sshRunnerDeps', 'debug', 'now'].includes(k))).toEqual([]);
+  });
+
+  it('an ssh runner with no control dir passes no controlDir', async () => {
+    const { controlDir: _unused, ...sshRunner } = fakeSshRunnerDeps(fakeSshProcess());
+    const { deps } = await strayDeps({ sshRunner });
+    expect('controlDir' in deps).toBe(false);
+    expect(deps.sshRunnerDeps).toBe(sshRunner);
+  });
+
+  it('liveWorkspaceNames lists the recorded ssh workspaces only', async () => {
+    const b = createTicket(store, { key: 'K-2', title: 'b' }).id;
+    const c = createTicket(store, { key: 'K-3', title: 'c' }).id;
+    const set = store.db.prepare('UPDATE tickets SET placement_backend = ?, placement_sandbox = ? WHERE id = ?');
+    set.run('ssh', 'devbox/box-a', id);
+    set.run('ssh', null, b);
+    set.run('sbx', 'box-c', c);
+    const { deps } = await strayDeps();
+    expect(deps.liveWorkspaceNames()).toEqual(['devbox/box-a']);
+  });
+});
+
+describe('makeSandboxWiring forgetAvailability (D830 step 6, the dashboard Forget)', () => {
+  const DOWN = { '# karst-ssh-probe': { code: 255, transport: true } } as const;
+  const REASON = "ssh remote 'devbox' did not answer in two probes at least 30 s apart";
+
+  const setup = (over: Partial<SandboxWiringInput> = {}) => {
+    recordPlacement(store, id, fakeSshPlacement(id), 'claude');
+    const ssh = fakeSshProcess(DOWN);
+    let clock = 1_000;
+    const { w } = wiring({ backendOn: () => true, projectRoot: () => '/p', sshRunner: fakeSshRunnerDeps(ssh), now: () => clock, ...over });
+    return { w, ssh, tick: (ms: number) => { clock += ms; } };
+  };
+
+  it('offers Forget after two failed background probes 30 s apart, and re-pushes the dashboard', async () => {
+    const onShellChange = vi.fn();
+    const { w, ssh, tick } = setup({ onShellChange });
+    expect(w.forgetAvailability(id)).toBeUndefined();
+    await vi.waitFor(() => expect(ssh.calls).toHaveLength(1));
+    tick(FORGET_UNREACHABLE_MS);
+    w.forgetAvailability(id);
+    await vi.waitFor(() => expect(onShellChange).toHaveBeenCalledWith(id));
+    expect(w.forgetAvailability(id)).toEqual({ available: true, reason: REASON });
+  });
+
+  it('a throw of the dashboard re-push goes to debug', async () => {
+    const debug = vi.fn();
+    const { w, ssh, tick } = setup({ onShellChange: () => { throw new Error('push failed'); }, debug });
+    w.forgetAvailability(id);
+    await vi.waitFor(() => expect(ssh.calls).toHaveLength(1));
+    tick(FORGET_UNREACHABLE_MS);
+    w.forgetAvailability(id);
+    await vi.waitFor(() => expect(debug).toHaveBeenCalledWith(`forget probe of ticket ${String(id)} failed: push failed`));
+  });
+
+  it('with no re-push seam, a qualified ticket is still offered and nothing fails', async () => {
+    const debug = vi.fn();
+    const { w, ssh, tick } = setup({ debug });
+    w.forgetAvailability(id);
+    await vi.waitFor(() => expect(ssh.calls).toHaveLength(1));
+    tick(FORGET_UNREACHABLE_MS);
+    w.forgetAvailability(id);
+    await vi.waitFor(() => expect(w.forgetAvailability(id)).toEqual({ available: true, reason: REASON }));
+    expect(debug.mock.calls.filter(([m]) => String(m).startsWith('forget probe'))).toEqual([]);
   });
 });

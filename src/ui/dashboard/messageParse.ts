@@ -50,6 +50,7 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
     case 'sandbox-diff':
     case 'sandbox-stop':
     case 'sandbox-remove':
+    case 'sandbox-forget':
     case 'sandbox-carry':
     case 'sandbox-stash-update':
     case 'sandbox-shell':
