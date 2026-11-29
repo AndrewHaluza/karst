@@ -9,7 +9,7 @@ import type { RemoteDef } from '../../manifest/types.js';
 import type { SshCore } from '../sandboxCores.js';
 import { fakeSshProcess, type FakeSshProcess } from './fakeSshProcess.js';
 import { remoteSh } from './sshQuote.js';
-import { ensureRemoteWorkspaceTrusted, type RemoteTrustInput } from './sshTrust.js';
+import { ensureRemoteWorkspaceTrusted, removeRemoteWorkspaceTrust, type RemoteTrustInput } from './sshTrust.js';
 
 const REMOTE: RemoteDef = { host: 'devbox.example', user: 'nick', mode: 'direct', remoteDir: '/home/nick/.karst' };
 const CONTROL_DIR = '/tmp/karst-ssh-501/';
@@ -223,5 +223,107 @@ describe('the generated codex script', () => {
     expect(text.match(/\[projects\./g)).toHaveLength(1);
     expect(text).toContain('other = 1');
     expect(text).toContain('trust_level = "trusted"');
+  });
+});
+
+describe('removeRemoteWorkspaceTrust (D830, part D)', () => {
+  const removal = (over: Partial<Input> = {}) => input(over);
+  async function removalScript(over: Partial<Input> = {}): Promise<string> {
+    const opts = removal(over);
+    await removeRemoteWorkspaceTrust(opts);
+    expect(opts.ssh.calls).toHaveLength(0);
+    expect(opts.ssh.stdinCalls).toHaveLength(1);
+    return opts.ssh.stdinCalls[0]!.stdin.toString('utf8');
+  }
+
+  it('sends the removal program over stdin, with the path never on the argv', async () => {
+    const opts = removal();
+    await removeRemoteWorkspaceTrust({ ...opts, remoteName: 'devbox' });
+    const call = opts.ssh.stdinCalls[0]!;
+    expect(call.args.at(-1)).toBe(remoteSh('node -'));
+    expect(call.args).toContain('--');
+    expect(call.args.join(' ')).not.toContain(REMOTE_CWD);
+    expect(call.args.join(' ')).not.toContain('.claude.json');
+  });
+
+  it('deletes only its own claude project and keeps every other key and project', async () => {
+    const home = homeDir();
+    const before = {
+      numStartups: 3,
+      other: { nested: true },
+      projects: { '/other': { allowedTools: ['Bash'] }, [REMOTE_CWD]: { hasTrustDialogAccepted: true } },
+    };
+    writeFileSync(join(home, '.claude.json'), JSON.stringify(before));
+    expect(runScript(await removalScript(), home)).toBe(0);
+    const doc = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8')) as typeof before;
+    expect(Object.keys(doc.projects)).toEqual(['/other']);
+    expect(doc.projects['/other']).toEqual({ allowedTools: ['Bash'] });
+    expect(doc.numStartups).toBe(3);
+    expect(doc.other).toEqual({ nested: true });
+    // Idempotent: a second run changes nothing.
+    const after = readFileSync(join(home, '.claude.json'), 'utf8');
+    expect(runScript(await removalScript(), home)).toBe(0);
+    expect(readFileSync(join(home, '.claude.json'), 'utf8')).toBe(after);
+  });
+
+  it('removes the codex table it added and keeps every other line byte-equal', async () => {
+    const home = homeDir();
+    mkdirSync(join(home, '.codex'), { recursive: true });
+    writeFileSync(
+      join(home, '.codex', 'config.toml'),
+      ['model = "gpt-5.1"', '', `[projects.'/other']`, 'trust_level = "trusted"', '', `[projects.${JSON.stringify(REMOTE_CWD)}]`, 'trust_level = "trusted"', ''].join('\n'),
+    );
+    expect(runScript(await removalScript(), home)).toBe(0);
+    const text = readFileSync(join(home, '.codex', 'config.toml'), 'utf8');
+    expect(text.match(/\[projects\./g)).toHaveLength(1);
+    // Every other line is byte-equal: only this workspace's table went away.
+    expect(text).toBe(['model = "gpt-5.1"', '', `[projects.'/other']`, 'trust_level = "trusted"', ''].join('\n'));
+    expect(text).not.toContain(REMOTE_CWD);
+  });
+
+  it('keeps a codex table that holds other keys, dropping only the trust line', async () => {
+    const home = homeDir();
+    mkdirSync(join(home, '.codex'), { recursive: true });
+    writeFileSync(
+      join(home, '.codex', 'config.toml'),
+      [`[projects.${JSON.stringify(REMOTE_CWD)}]`, 'trust_level = "trusted"', 'sandbox_mode = "read-only"', ''].join('\n'),
+    );
+    expect(runScript(await removalScript(), home)).toBe(0);
+    const text = readFileSync(join(home, '.codex', 'config.toml'), 'utf8');
+    expect(text).not.toContain('trust_level');
+    expect(text).toContain('sandbox_mode = "read-only"');
+    expect(text).toContain(`[projects.${JSON.stringify(REMOTE_CWD)}]`);
+  });
+
+  it('never rewrites a config it cannot parse, and a missing file is a no-op', async () => {
+    const home = homeDir();
+    writeFileSync(join(home, '.claude.json'), '{not json');
+    expect(runScript(await removalScript(), home)).toBe(0);
+    expect(readFileSync(join(home, '.claude.json'), 'utf8')).toBe('{not json');
+    const empty = homeDir();
+    expect(runScript(await removalScript(), empty)).toBe(0);
+    expect(nodeFs.existsSync(join(empty, '.claude.json'))).toBe(false);
+    expect(nodeFs.existsSync(join(empty, '.codex', 'config.toml'))).toBe(false);
+  });
+
+  it('a non-zero exit warns and never throws; a transport failure warns with its cause', async () => {
+    const warn = vi.fn();
+    await expect(removeRemoteWorkspaceTrust({ ...removal({ ssh: fakeSshProcess({ 'node -': { code: 1 } }) }), warn, remoteName: 'devbox' })).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('folder trust entry'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('exit 1'));
+    const transport = vi.fn();
+    await expect(removeRemoteWorkspaceTrust({
+      ...removal({ ssh: fakeSshProcess({ 'node -': { code: 255, stderr: 'connection refused', transport: true } }) }),
+      warn: transport,
+    })).resolves.toBeUndefined();
+    expect(transport).toHaveBeenCalledWith(expect.stringContaining('connection refused'));
+  });
+
+  it('a rejected process call warns and does not throw', async () => {
+    const ssh = fakeSshProcess();
+    ssh.runWithStdin = () => Promise.reject(new Error('spawn ssh ENOENT'));
+    const warn = vi.fn();
+    await expect(removeRemoteWorkspaceTrust({ ...removal({ ssh }), warn })).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('spawn ssh ENOENT'));
   });
 });

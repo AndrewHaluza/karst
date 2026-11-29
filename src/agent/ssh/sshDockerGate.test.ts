@@ -1,8 +1,13 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RemoteDef } from '../../manifest/types.js';
 import type { GateProcessRunner, ProcessOutcome } from '../../workflow/gates/run.js';
 import { fakeSshProcess } from './fakeSshProcess.js';
 import { sshDockerGateProcess, sshDockerGateScript } from './sshDockerGate.js';
+import { createSshGateRegistry, sshGateKey } from './sshGateRegistry.js';
+import { addKillPending, hasKillPending, readSshPending } from './sshPending.js';
 
 const REMOTE: RemoteDef = { host: 'fake.example.com', user: 'karst', mode: 'docker', remoteDir: '/srv/karst' };
 const CONTROL = '/tmp/karst-ssh-0/';
@@ -19,12 +24,13 @@ function scriptOf(args: readonly string[]): string {
   return (args.at(-1) ?? '').replace(/^sh -c '/s, '').replace(/'$/s, '').split(`'\\''`).join("'");
 }
 
-function makeGate(ssh: Ssh, over: { readonly gateProcess?: GateProcessRunner; readonly newRunId?: () => string } = {}) {
+function makeGate(ssh: Ssh, over: Partial<Parameters<typeof sshDockerGateProcess>[0]> & { readonly gateProcess?: GateProcessRunner; readonly newRunId?: () => string } = {}) {
   return sshDockerGateProcess({
     ssh, sshBin: 'ssh', remote: REMOTE, remoteName: 'devbox', controlDir: CONTROL,
     workspace: WS, hostWorktreePath: '/wt',
     newRunId: over.newRunId ?? (() => RUN_ID),
     gateProcess: over.gateProcess ?? (async (): Promise<ProcessOutcome> => ({ kind: 'completed', exitCode: 0, output: '' })),
+    ...over,
   });
 }
 
@@ -175,5 +181,93 @@ describe('sshDockerGateScript', () => {
   it('quotes every docker argument (a gate command with quotes survives the two quoting layers)', () => {
     const script = sshDockerGateScript(WS, RUN_ID, ['run', '--rm', '--name', 'n', 'sh', '-c', `echo "it's $HOME"`]);
     expect(script).toContain(`docker 'run' '--rm' '--name' 'n' 'sh' '-c' 'echo "it'\\''s $HOME"'`);
+  });
+});
+
+describe('sshDockerGateProcess: kill-pending retry (D830, part C)', () => {
+  const KEY = sshGateKey('devbox', CONTAINER);
+  const RETRY = 'karst-ssh-docker-kill-retry';
+
+  function pendingDir(): string {
+    return mkdtempSync(join(tmpdir(), 'karst-ssh-kill-pending-'));
+  }
+
+  it('retries the pending kill INSIDE the container first, then runs the gate and clears the mark', async () => {
+    const dir = pendingDir();
+    await addKillPending(dir, KEY);
+    const ssh = fakeSshProcess({ [RETRY]: { code: 0 }, [EXIT_READ]: { stdout: `${RUN_ID}:0\n` } });
+    const recorded: Recorded[] = [];
+    const gateProcess: GateProcessRunner = async (command, args) => {
+      recorded.push({ command, args });
+      return { kind: 'completed', exitCode: 0, output: '' };
+    };
+    await expect(makeGate(ssh, { gateProcess, pendingDir: dir, container: CONTAINER, registryKey: KEY })('docker', DOCKER_EXEC, '/wt'))
+      .resolves.toMatchObject({ kind: 'completed', exitCode: 0 });
+    const retry = ssh.calls.map((c) => scriptOf(c.args)).find((s) => s.includes(`# ${RETRY}`))!;
+    expect(retry).toContain('docker \'exec\'');
+    expect(retry).toContain('for f in /tmp/karst-run-*.pid');
+    expect(retry).toContain('kill -KILL "$p"');
+    // The retry is the FIRST remote call: no gate ran before the kill was retried.
+    expect(ssh.calls[0]!.args.join(' ')).toContain(RETRY);
+    expect(hasKillPending(readSshPending(dir), KEY)).toBe(false);
+    expect(recorded).toHaveLength(1);
+  });
+
+  it('never kills a run id the registry reports live (the other lane of the ticket)', async () => {
+    const dir = pendingDir();
+    await addKillPending(dir, KEY);
+    const registry = createSshGateRegistry();
+    registry.add(KEY, RUN_ID);
+    const ssh = fakeSshProcess({ [RETRY]: { code: 0 }, [EXIT_READ]: { stdout: `${RUN_ID}:0\n` } });
+    await makeGate(ssh, { pendingDir: dir, container: CONTAINER, registry, registryKey: KEY })('docker', DOCKER_EXEC, '/wt');
+    const retry = ssh.calls.map((c) => scriptOf(c.args)).find((s) => s.includes(`# ${RETRY}`))!;
+    expect(retry).toContain('set --');
+    expect(retry).toContain(RUN_ID);
+    expect(retry).toContain(`[ "$skip" = 1 ] && continue`);
+  });
+
+  it('a retry that cannot kill refuses the gate: earlier gate may still run, nothing starts', async () => {
+    const dir = pendingDir();
+    await addKillPending(dir, KEY);
+    const ssh = fakeSshProcess({ [RETRY]: { code: 1, stderr: 'still alive' } });
+    const recorded: Recorded[] = [];
+    const gateProcess: GateProcessRunner = async (command, args) => {
+      recorded.push({ command, args });
+      return { kind: 'completed', exitCode: 0, output: '' };
+    };
+    const outcome = await makeGate(ssh, { gateProcess, pendingDir: dir, container: CONTAINER, registryKey: KEY })('docker', DOCKER_EXEC, '/wt');
+    expect(outcome).toMatchObject({ kind: 'spawnFailed', message: 'ssh remote devbox: earlier gate may still run' });
+    expect(recorded).toHaveLength(0);
+    // The mark stays, so the next gate retries it again.
+    expect(hasKillPending(readSshPending(dir), KEY)).toBe(true);
+    expect(ssh.calls.some((c) => scriptOf(c.args).startsWith('# karst-ssh-gate-exit'))).toBe(false);
+  });
+
+  it('an unreachable remote at the retry refuses the gate too', async () => {
+    const dir = pendingDir();
+    await addKillPending(dir, KEY);
+    const ssh = fakeSshProcess({ [RETRY]: { code: 255, transport: true, stderr: 'connection refused' } });
+    const outcome = await makeGate(ssh, { pendingDir: dir, container: CONTAINER, registryKey: KEY })('docker', DOCKER_EXEC, '/wt');
+    expect(outcome).toMatchObject({ kind: 'spawnFailed', message: 'ssh remote devbox: earlier gate may still run' });
+    expect(hasKillPending(readSshPending(dir), KEY)).toBe(true);
+  });
+
+  it('a container that is gone leaves nothing to kill: the mark drops and the gate runs', async () => {
+    const dir = pendingDir();
+    await addKillPending(dir, KEY);
+    const ssh = fakeSshProcess({
+      [RETRY]: { code: 1, stderr: `Error response from daemon: No such container: ${CONTAINER}` },
+      [EXIT_READ]: { stdout: `${RUN_ID}:0\n` },
+    });
+    await expect(makeGate(ssh, { pendingDir: dir, container: CONTAINER, registryKey: KEY })('docker', DOCKER_EXEC, '/wt'))
+      .resolves.toMatchObject({ kind: 'completed', exitCode: 0 });
+    expect(hasKillPending(readSshPending(dir), KEY)).toBe(false);
+  });
+
+  it('no mark: no retry call at all', async () => {
+    const ssh = fakeSshProcess({ [EXIT_READ]: { stdout: `${RUN_ID}:0\n` } });
+    await makeGate(ssh, { pendingDir: pendingDir(), container: CONTAINER, registryKey: KEY })('docker', DOCKER_EXEC, '/wt');
+    expect(ssh.calls).toHaveLength(1);
+    expect(scriptOf(ssh.calls[0]!.args).startsWith('# karst-ssh-gate-exit')).toBe(true);
   });
 });

@@ -35,6 +35,7 @@ import type { SshControlResult } from './sshControlDir.js';
 import { SANDBOX_NAME_RE } from './sshNames.js';
 import { isRemoteTrusted, readRemoteTrust } from './remoteTrust.js';
 import { addPendingStop, dropPendingStop, hasPendingStop, readSshPending } from './sshPending.js';
+import { removeRemoteWorkspaceTrust } from './sshTrust.js';
 import { uploadBridgeScripts } from './sshBridge.js';
 import { SSH_BIN, sshArgv, type SshProcess, type SshResult } from './sshProcess.js';
 import { killRemoteGate, GATE_KILL_GRACE_SECONDS, sshRunGate, type SshGateContext } from './sshRunGate.js';
@@ -344,6 +345,17 @@ export function createSshSessionRunner(opts: SshRunnerOptions): SessionRunner {
     // The services run detached: kill them, then close this sandbox's tunnels and stop their watchers.
     await releaseAll();
     const removed = await run(`# karst-ssh-dispose\nrm -rf -- ${sshQuote(target.path)}`);
+    // D830, part D: the workspace is gone, so its remote folder-trust entry must not
+    // survive it (a later launch would adopt a stale record). Direct mode only: in
+    // `mode: docker` the trust record lives in the volume the dispose removed.
+    if (opts.remote.mode === 'direct' && removed.transport !== true && removed.code === 0) {
+      await removeRemoteWorkspaceTrust({
+        ssh: opts.ssh, remote: opts.remote, controlDir: opts.controlDir, remoteCwd: `${target.path}/repo`,
+        remoteName: opts.remoteName,
+        ...(opts.warn !== undefined ? { warn: opts.warn } : {}),
+        ...(opts.debug !== undefined ? { debug: opts.debug } : {}),
+      });
+    }
     const step: DisposeStep = removed.transport === true
       ? { step: 'workspace', status: 'failed', stderr: shellQuoteFailure(opts.remoteName, 'workspace removal', removed) }
       : disposeStep('workspace', removed);

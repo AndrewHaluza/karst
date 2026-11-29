@@ -13,6 +13,7 @@ import type { DockerCore, DockerRunnerCore } from './dockerImage.js';
 import type { DockerNames } from './dockerNames.js';
 import { detail, DOCKER_BIN } from './dockerPreflight.js';
 import type { DockerProcess } from './dockerProcess.js';
+import type { ProcessResult } from '../sbx/sbxProcess.js';
 import {
   gateRunArgs,
   serviceRunArgs,
@@ -50,6 +51,12 @@ export interface DockerRunnerOptions {
   readonly mountRoot?: DockerMountRoot;
   /** Remote: the env file `interactiveRunArgs` passes as `--env-file` instead of by-name `--env` flags. */
   readonly envFile?: string;
+  /**
+   * Called with the result of the in-container gate kill (abort and end of run).
+   * The ssh backend records a FAILED one as kill-pending (D830, part C): the
+   * next gate retries it before it starts. Absent: nothing is recorded.
+   */
+  readonly onGateKill?: (result: ProcessResult, runId: string) => void | Promise<void>;
 }
 
 /**
@@ -94,7 +101,11 @@ export function createDockerSessionRunner(opts: DockerRunnerOptions): SessionRun
   /** Runs `body` with a recorded in-container pid, killed on abort and when the run ends. */
   const execTracked = async <T>(signal: AbortSignal | undefined, body: (runId: string) => Promise<T>): Promise<T> => {
     const runId = newRunId();
-    const kill = () => opts.proc.run(DOCKER_BIN, headlessKillArgs(opts.names.container, runId));
+    const kill = async (): Promise<void> => {
+      const result = await opts.proc.run(DOCKER_BIN, headlessKillArgs(opts.names.container, runId));
+      // D830 part C: the caller may have to record a failed kill for the next gate.
+      await opts.onGateKill?.(result, runId);
+    };
     const onAbort = () => void kill();
     signal?.addEventListener('abort', onAbort, { once: true });
     try {

@@ -4,6 +4,7 @@ import {
   mergeClaudeTrust,
   mergeCodexTrustToml,
   trustKeyFor,
+  trustKeysFor,
 } from '../workspaceTrust.js';
 import { sshArgv, type SshProcess } from './sshProcess.js';
 
@@ -54,6 +55,21 @@ export interface RemoteTrustInput {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** The input of the D830 trust REMOVAL: the same seam and target as the record, no core (both files are cleaned). */
+export interface RemoteTrustRemovalInput {
+  readonly ssh: SshProcess;
+  readonly remote: RemoteDef;
+  /** The ControlMaster socket dir (D554, Part A.2), already verified private. */
+  readonly controlDir: string;
+  /** The remote repository root whose trust entry goes away (`<ws>/repo`). */
+  readonly remoteCwd: string;
+  /** Only for the warning text; a remote definition carries no name. */
+  readonly remoteName?: string;
+  readonly warn?: (message: string) => void;
+  readonly debug?: (message: string) => void;
+  readonly signal?: AbortSignal;
 }
 
 /** The `realpath, else realpath(dir)+basename` resolution shared by both scripts. */
@@ -167,6 +183,123 @@ function trustScript(core: SshCore, remoteCwd: string): string | undefined {
     );
   }
   return undefined;
+}
+
+/**
+ * D830, part D: the remote REMOVAL program. It deletes the cwd trust entry that
+ * `ensureRemoteWorkspaceTrusted` added for a workspace that karst is deleting —
+ * claude `projects[<cwd>]` in `~/.claude.json` and the codex
+ * `[projects."<cwd>"]` table in `~/.codex/config.toml` (both files are targeted:
+ * the ticket's core may have changed since the entry was written). Every other
+ * key, every other project and the core's own session folders are untouched;
+ * both writes are atomic (same-dir temp + rename) and a file it cannot parse is
+ * left exactly as it is. It exits 1 when a file exists but could not be written,
+ * so the caller warns; a missing file or a missing entry is success.
+ *
+ * The cwd, the keys and the table header travel over stdin, never on an argv.
+ */
+function removalScript(remoteCwd: string): string {
+  const keys = trustKeysFor(remoteCwd);
+  return String.raw`const fs = require('node:fs');
+const path = require('node:path');
+const keys = ${JSON.stringify(keys)};
+${REALPATH_JS}
+let failed = false;
+function writeAtomic(target, text) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = target + '.karst-untrust-' + process.pid + '.tmp';
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  fs.renameSync(tmp, target);
+}
+// claude: delete projects[<key>] and keep every other key and project.
+try {
+  const file = process.env.CLAUDE_CONFIG_DIR
+    ? path.join(process.env.CLAUDE_CONFIG_DIR, '.claude.json')
+    : path.join(process.env.HOME || '', '.claude.json');
+  let text = null;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') failed = true; }
+  if (text !== null && text.trim() !== '') {
+    let doc = null;
+    try { doc = JSON.parse(text); } catch (e) { doc = null; }
+    if (doc !== null && typeof doc === 'object' && !Array.isArray(doc)) {
+      const projects = doc.projects;
+      if (projects !== null && typeof projects === 'object' && !Array.isArray(projects)) {
+        let changed = false;
+        for (const key of keys) {
+          if (Object.prototype.hasOwnProperty.call(projects, key)) { delete projects[key]; changed = true; }
+        }
+        if (changed) writeAtomic(targetOf(file), JSON.stringify(doc, null, 2) + '\n');
+      }
+    }
+  }
+} catch (e) { failed = true; }
+// codex: drop the trust_level line of the table; keep the table when it holds other keys.
+try {
+  const dir = process.env.CODEX_HOME || path.join(process.env.HOME || '', '.codex');
+  const file = path.join(dir, 'config.toml');
+  let text = null;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') failed = true; }
+  if (text !== null) {
+    const escaped = JSON.stringify(keys[0]).slice(1, -1);
+    const isHeader = (line) => {
+      const m = /^\s*\[\s*projects\s*\.\s*(?:"((?:\\.|[^"\\])*)"|'([^']*)')\s*\]\s*(?:#.*)?$/.exec(line);
+      return m !== null && (m[1] === escaped || m[2] === keys[0]);
+    };
+    const lines = text.split('\n');
+    const at = lines.findIndex(isHeader);
+    if (at !== -1) {
+      let end = lines.length;
+      for (let i = at + 1; i < lines.length; i++) { if (/^\s*\[/.test(lines[i])) { end = i; break; } }
+      const body = lines.slice(at + 1, end);
+      const kept = body.filter((line) => !/^\s*trust_level\s*=/.test(line));
+      // A comment counts as content: it never deletes a line it did not add.
+      const hasContent = kept.some((line) => line.trim() !== '');
+      let next;
+      if (hasContent) {
+        next = lines.slice(0, at + 1).concat(kept, lines.slice(end)).join('\n');
+      } else {
+        let to = end;
+        while (to < lines.length && lines[to].trim() === '') to += 1;
+        let from = at;
+        if (from > 0 && lines[from - 1].trim() === '') from -= 1;
+        next = lines.slice(0, from).concat(lines.slice(to)).join('\n');
+        // A file that ended with a newline keeps one: only the removed table goes away.
+        if (next !== '' && text.endsWith('\n') && !next.endsWith('\n')) next += '\n';
+      }
+      if (next !== text) writeAtomic(targetOf(file), next);
+    }
+  }
+} catch (e) { failed = true; }
+process.exit(failed ? 1 : 0);
+`;
+}
+
+function describeRemovalFailure(input: RemoteTrustRemovalInput, detail: string): string {
+  const where = input.remoteName === undefined ? '' : ` on '${input.remoteName}'`;
+  return `ssh trust: the folder trust entry of ${input.remoteCwd}${where} was not removed (${detail}) — the workspace removal continues`;
+}
+
+/**
+ * D830, part D: drop the remote folder-trust entry of a workspace karst is
+ * deleting. Never throws: a failure, including a transport failure, calls
+ * `warn` and the dispose still succeeds (the dir is already gone).
+ */
+export async function removeRemoteWorkspaceTrust(input: RemoteTrustRemovalInput): Promise<void> {
+  try {
+    const result = await input.ssh.runWithStdin(
+      sshArgv(input.remote, input.controlDir, 'node -'),
+      Buffer.from(removalScript(input.remoteCwd), 'utf8'),
+      { maxStdoutBytes: SSH_TRUST_MAX_STDOUT_BYTES, ...(input.signal ? { signal: input.signal } : {}) },
+    );
+    if (result.code !== 0) {
+      const detail = result.transport === true ? `ssh transport failed: ${result.stderr.trim()}` : `exit ${String(result.code)}`;
+      input.warn?.(describeRemovalFailure(input, detail));
+      return;
+    }
+    input.debug?.(`ssh trust: folder trust entry removed for ${input.remoteCwd}`);
+  } catch (error) {
+    input.warn?.(describeRemovalFailure(input, describeError(error)));
+  }
 }
 
 function describeFailure(input: RemoteTrustInput, detail: string): string {

@@ -192,22 +192,38 @@ export function killGateScript(workspace: string, runId: string, pgid: number, g
   ].join('\n');
 }
 
+/** Seconds the sweep waits after TERM before it KILLs an orphan group. */
+export const SWEEP_TERM_GRACE_SECONDS = 5;
+
 /**
- * The orphan sweep (session start and reattach): kill every gate group whose
- * pgid file is in `<ws>`, whose run id is NOT live in this window's registry,
- * and whose wrapper is dead. Two windows can share one ssh sandbox, and the
- * registry knows only this window: a live wrapper pid in the owner file marks
- * a gate that another window still waits for, so the sweep keeps it. A reused
- * pid only keeps a group, it never kills one. The live ids arrive as positional
+ * The orphan sweep (session start, reattach and BEFORE EACH GATE): kill every
+ * gate group whose pgid file is in `<ws>`, whose run id is NOT live in this
+ * window's registry, and whose wrapper is dead. Two windows can share one ssh
+ * sandbox, and the registry knows only this window: a live wrapper pid in the
+ * owner file marks a gate that another window still waits for, so the sweep
+ * keeps it. A reused pid only keeps a group, it never kills one. A live run id
+ * is never killed either: one ticket runs its UI lane and its main lane at
+ * once, and a service start uses `runGate` too.
+ *
+ * The kill is `kill -TERM`, then `kill -KILL` after `graceSeconds` (D830, edit
+ * 8), then the pgid file is removed. The live ids arrive as positional
  * parameters (`set -- …`), never as script text; a file name whose run id is
  * not hex is skipped.
+ *
+ * A group that is STILL alive after KILL leaves its pgid file in place and
+ * makes the script exit 1, so a pre-gate sweep can refuse the next gate with
+ * `earlier gate may still run` instead of running beside it. The session-start
+ * and reattach sweeps only log that failure (D555 keeps them best-effort).
  */
-export function sweepScript(workspace: string, liveRunIds: readonly string[]): string {
+export function sweepScript(workspace: string, liveRunIds: readonly string[], graceSeconds = SWEEP_TERM_GRACE_SECONDS): string {
   const live = liveRunIds.map(assertRunId);
+  if (!Number.isInteger(graceSeconds) || graceSeconds < 0) throw new Error(`ssh gate: invalid sweep grace ${String(graceSeconds)}`);
   return [
     '# karst-ssh-gate-sweep',
     live.length === 0 ? 'set --' : `set -- ${live.map(sshQuote).join(' ')}`,
     `ws=${sshQuote(workspace)}`,
+    'alive() { [ -f "$f" ] && kill -0 "-$p" 2>/dev/null; }',
+    "failed=''",
     'for f in "$ws"/gate-*.pgid; do',
     '  [ -f "$f" ] || continue',
     '  id=${f##*/gate-}; id=${id%.pgid}',
@@ -219,9 +235,16 @@ export function sweepScript(workspace: string, liveRunIds: readonly string[]): s
     '  if [ -n "$o" ] && kill -0 "$o" 2>/dev/null; then continue; fi',
     '  p=$(cat -- "$f" 2>/dev/null)',
     `  ${PGID_OK}`,
-    '  if [ -n "$p" ]; then kill -KILL "-$p" 2>/dev/null; fi',
+    '  if [ -n "$p" ]; then',
+    '    kill -TERM "-$p" 2>/dev/null',
+    `    i=0; while alive && [ "$i" -lt ${String(graceSeconds)} ]; do sleep 1; i=$((i+1)); done`,
+    '    if alive; then kill -KILL "-$p" 2>/dev/null; fi',
+    `    i=0; while alive && [ "$i" -lt ${String(KILL_SETTLE_SECONDS)} ]; do sleep 1; i=$((i+1)); done`,
+    '    if alive; then failed="$id"; continue; fi',
+    '  fi',
     '  rm -f -- "$f" "$ws/gate-$id.owner" "$ws/gates/$id.exit"',
     'done',
+    `if [ -n "$failed" ]; then echo ${sshQuote('ssh gate: an earlier gate group is still alive after KILL')} >&2; exit 1; fi`,
     'exit 0',
   ].join('\n');
 }

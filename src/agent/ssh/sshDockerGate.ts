@@ -3,6 +3,8 @@ import type { GateOutputChunk, GateProcessRunner, ProcessOutcome, RunProcessOpti
 import { DOCKER_BIN } from '../docker/dockerPreflight.js';
 import { dockerRemoteCommand } from './sshDockerProcess.js';
 import { assertRunId, readExitScript, verdictFromExitFile, verdictFromStderr } from './sshGateScript.js';
+import type { SshGateRegistry } from './sshGateRegistry.js';
+import { dropKillPending, hasKillPending, readSshPending } from './sshPending.js';
 import { sshArgv, type SshProcess } from './sshProcess.js';
 import { confirmRecord } from './sshRunGate.js';
 import { sshQuote } from './sshQuote.js';
@@ -52,10 +54,19 @@ export interface SshDockerGateContext {
   readonly workspace: string;
   /** The host worktree the ssh client runs in (a cwd for the local process only). */
   readonly hostWorktreePath: string;
+  /** The ticket's container: the retry kill of a pending abort runs INSIDE it (D830, part C). */
+  readonly container?: string;
+  /** The per-window gate registry: the retry never kills a live run id (D830, part C). */
+  readonly registry?: SshGateRegistry;
+  /** `<remote>/<name>` (`sshGateKey`): the kill-pending mark's key. */
+  readonly registryKey?: string;
+  /** `<globalStorage>`: the dir of `ssh-pending.json`; absent = no kill-pending record. */
+  readonly pendingDir?: string;
   /** Host-made hex run id; also the exit-file name. */
   readonly newRunId: () => string;
   /** The host gate boundary (default `runProcess`). */
   readonly gateProcess: GateProcessRunner;
+  readonly warn?: (message: string) => void;
   readonly debug?: (message: string) => void;
 }
 
@@ -90,6 +101,84 @@ function stderrTail(): { readonly push: (chunk: GateOutputChunk) => void; readon
     },
     text: () => tail,
   };
+}
+
+/** The 60 s bound of the kill-pending retry (it is one `docker exec` inside the container). */
+const KILL_RETRY_TIMEOUT_MS = 60_000;
+
+/** Seconds the retry waits for a KILLed gate pid to go before it reports a failure. */
+const KILL_RETRY_SETTLE_SECONDS = 5;
+
+/**
+ * D830, part C: the in-container retry of a gate kill that failed during a
+ * pause/stop. The abort kill is `docker exec … karst-kill` on the pid file of
+ * ONE run; that pid file stays when the kill never reached the container, so
+ * the retry walks every recorded gate pid file of the container and KILLs the
+ * ones this window does not know are live (the other lane of the same ticket).
+ * It is the same kill the abort would have run, by the pid the gate recorded,
+ * and it exits 1 when a pid is still alive, so the caller refuses the gate.
+ * A reused pid only keeps a process, it never kills one.
+ */
+export function dockerKillRetryScript(liveRunIds: readonly string[], settleSeconds = KILL_RETRY_SETTLE_SECONDS): string {
+  const live = liveRunIds.map(assertRunId);
+  if (!Number.isInteger(settleSeconds) || settleSeconds < 0) throw new Error(`ssh docker gate: invalid settle ${String(settleSeconds)}`);
+  return [
+    '# karst-ssh-docker-kill-retry',
+    live.length === 0 ? 'set --' : `set -- ${live.map(sshQuote).join(' ')}`,
+    'alive() { [ -f "$f" ] && kill -0 "$p" 2>/dev/null; }',
+    "failed=''",
+    'for f in /tmp/karst-run-*.pid; do',
+    '  [ -f "$f" ] || continue',
+    '  id=${f##*/karst-run-}; id=${id%.pid}',
+    `  case "$id" in ''|*[!0-9a-z]*) continue ;; esac`,
+    '  skip=0; for l in "$@"; do [ "$l" = "$id" ] && skip=1; done',
+    '  [ "$skip" = 1 ] && continue',
+    '  p=$(cat -- "$f" 2>/dev/null)',
+    `  case "$p" in ''|*[!0-9]*) p='' ;; esac`,
+    '  if [ -n "$p" ] && [ "$p" -le 1 ]; then p=\'\'; fi',
+    '  if [ -n "$p" ]; then',
+    '    kill -KILL "$p" 2>/dev/null',
+    `    i=0; while alive && [ "$i" -lt ${String(settleSeconds)} ]; do sleep 1; i=$((i+1)); done`,
+    '    if alive; then failed="$id"; continue; fi',
+    '  fi',
+    '  rm -f -- "$f"',
+    'done',
+    `if [ -n "$failed" ]; then echo ${sshQuote('ssh docker gate: an earlier gate process is still alive after KILL')} >&2; exit 1; fi`,
+    'exit 0',
+  ].join('\n');
+}
+
+/** The remote's words for "the container that held the gate is gone": nothing of it survives. */
+const CONTAINER_GONE = /no such container|is not running|no such object/i;
+
+/**
+ * D830, part C: before a docker gate starts, retry the kill a failed abort left
+ * pending for this `<remote>/<name>`. A transport failure, or a retry that
+ * cannot kill, refuses the gate with `earlier gate may still run`; a container
+ * that is gone, or a retry that killed everything, drops the mark and the gate
+ * runs. Trust is upstream (the runner only exists after `isRemoteTrusted`).
+ */
+async function retryKillPending(ctx: SshDockerGateContext): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+  const dir = ctx.pendingDir;
+  const key = ctx.registryKey;
+  if (dir === undefined || key === undefined || ctx.container === undefined) return { ok: true };
+  if (!hasKillPending(readSshPending(dir, ctx.warn), key)) return { ok: true };
+  const live = [...(ctx.registry?.live(key) ?? [])];
+  const script = dockerKillRetryScript(live);
+  ctx.debug?.(`[ssh ${ctx.remoteName}] retrying the pending gate kill of ${key}`);
+  const out = await ctx.ssh
+    .run(sshArgv(ctx.remote, ctx.controlDir, dockerRemoteCommand(['exec', ctx.container, 'sh', '-c', script, 'karst-kill-retry', ...live])), {
+      maxStdoutBytes: SMALL_STDOUT_BYTES,
+      signal: AbortSignal.timeout(KILL_RETRY_TIMEOUT_MS),
+    })
+    .catch((err: unknown) => ({ code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err), transport: true as const }));
+  if (out.transport === true) return { ok: false, reason: `ssh remote ${ctx.remoteName}: earlier gate may still run` };
+  if (out.code !== 0 && !CONTAINER_GONE.test(out.stderr)) {
+    ctx.debug?.(`[ssh ${ctx.remoteName}] pending gate kill retry failed (exit ${String(out.code)}): ${lastLine(out.stderr)}`);
+    return { ok: false, reason: `ssh remote ${ctx.remoteName}: earlier gate may still run` };
+  }
+  await dropKillPending(dir, key, ctx.warn);
+  return { ok: true };
 }
 
 type Verdict = { readonly ok: true; readonly code: number } | { readonly ok: false; readonly reason: string };
@@ -128,6 +217,8 @@ export function sshDockerGateProcess(ctx: SshDockerGateContext): GateProcessRunn
     if (command !== DOCKER_BIN) {
       return { kind: 'spawnFailed', message: `ssh docker gate: refusing non-docker command ${JSON.stringify(command)}`, output: '' };
     }
+    const retry = await retryKillPending(ctx);
+    if (!retry.ok) return { kind: 'spawnFailed', message: retry.reason, output: '' };
     const runId = assertRunId(ctx.newRunId());
     const script = sshDockerGateScript(ctx.workspace, runId, args);
     const tail = stderrTail();
@@ -139,21 +230,26 @@ export function sshDockerGateProcess(ctx: SshDockerGateContext): GateProcessRunn
         callerOutput?.(chunk);
       },
     };
-    const outcome = await ctx.gateProcess(ctx.sshBin, sshArgv(ctx.remote, ctx.controlDir, script), ctx.hostWorktreePath, opts);
-    // A timeout or an abort already killed the in-container process through
-    // `createDockerSessionRunner` (`opts.proc` is `sshDockerProcess`); there is
-    // no verdict to read.
-    if (outcome.kind !== 'completed') return outcome;
-    const verdict = await readVerdict(ctx, runId, outcome.exitCode, tail.text());
-    if (!verdict.ok) {
-      return {
-        kind: 'spawnFailed',
-        message: verdict.reason,
-        output: outcome.output,
-        ...(outcome.stdout !== undefined ? { stdout: outcome.stdout } : {}),
-        ...(outcome.waitMs !== undefined ? { waitMs: outcome.waitMs } : {}),
-      };
+    if (ctx.registry !== undefined && ctx.registryKey !== undefined) ctx.registry.add(ctx.registryKey, runId);
+    try {
+      const outcome = await ctx.gateProcess(ctx.sshBin, sshArgv(ctx.remote, ctx.controlDir, script), ctx.hostWorktreePath, opts);
+      // A timeout or an abort already killed the in-container process through
+      // `createDockerSessionRunner` (`opts.proc` is `sshDockerProcess`); there is
+      // no verdict to read.
+      if (outcome.kind !== 'completed') return outcome;
+      const verdict = await readVerdict(ctx, runId, outcome.exitCode, tail.text());
+      if (!verdict.ok) {
+        return {
+          kind: 'spawnFailed',
+          message: verdict.reason,
+          output: outcome.output,
+          ...(outcome.stdout !== undefined ? { stdout: outcome.stdout } : {}),
+          ...(outcome.waitMs !== undefined ? { waitMs: outcome.waitMs } : {}),
+        };
+      }
+      return { ...outcome, exitCode: verdict.code };
+    } finally {
+      if (ctx.registry !== undefined && ctx.registryKey !== undefined) ctx.registry.remove(ctx.registryKey, runId);
     }
-    return { ...outcome, exitCode: verdict.code };
   };
 }
