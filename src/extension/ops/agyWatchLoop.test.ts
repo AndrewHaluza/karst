@@ -1395,8 +1395,10 @@ describe('createAgyWatchLoop', () => {
       noConversation: true,
     });
 
-    expect(() => s.sweep()).not.toThrow();
+    s.sweep();
 
+    // A seed read of the missing conversation would throw into the sweep catch.
+    expect(s.deps.logError).not.toHaveBeenCalled();
     expect(s.deps.notifyHook).not.toHaveBeenCalled();
     expect(s.deps.agyWatchStates.has(s.ticketId)).toBe(false);
     expect(
