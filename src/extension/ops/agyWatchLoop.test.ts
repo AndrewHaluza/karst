@@ -1200,7 +1200,8 @@ describe('createAgyWatchLoop', () => {
    * compares against.
    */
   function reattachSetup(opts: {
-    agentState: string;
+    /** `null` = the row has no stored agent state. */
+    agentState: string | null;
     summary: string;
     /** `null` = the terminal exposes no launch id (an older launch). */
     terminalLaunchId?: string | null;
@@ -1356,5 +1357,51 @@ describe('createAgyWatchLoop', () => {
     s.sweep();
 
     expect(lifecycleNames(s.deps)).toEqual(['SessionStart']);
+  });
+
+  it("a legacy row (no stored launch id) and a terminal with no launch id keep today's SessionStart path", () => {
+    const s = reattachSetup({
+      agentState: 'running',
+      summary: 'CASCADE_RUN_STATUS_IDLE',
+      storedLaunchId: null,
+      terminalLaunchId: null,
+    });
+
+    s.sweep();
+
+    expect(lifecycleNames(s.deps)[0]).toBe('SessionStart');
+    expect(
+      s.deps.debug.mock.calls.filter((c) => String(c[0]).includes('re-attach of launch')),
+    ).toHaveLength(0);
+  });
+
+  it('re-attach: a row with no stored agent state seeds idle and logs agent_state=none', () => {
+    const s = reattachSetup({ agentState: null, summary: 'CASCADE_RUN_STATUS_IDLE' });
+
+    s.sweep();
+
+    expect(s.deps.notifyHook).not.toHaveBeenCalled();
+    expect(s.deps.debug).toHaveBeenCalledWith(
+      `[agy] ticket ${s.ticketId}: re-attach of launch L-1, seeded idle=true from agent_state=none`,
+    );
+  });
+
+  it('a ticket that already has a watch state is not seeded again', () => {
+    const s = reattachSetup({ agentState: 'idle', summary: 'CASCADE_RUN_STATUS_IDLE' });
+    // The loop already watches this conversation and saw it running.
+    s.deps.agyWatchStates.set(s.ticketId, {
+      dbPath: s.dbPath,
+      started: true,
+      awaiting: false,
+      idle: false,
+    });
+
+    s.sweep();
+
+    // The existing running state reads the idle summary as a running->idle edge.
+    expect(lifecycleNames(s.deps)).toEqual(['Stop']);
+    expect(
+      s.deps.debug.mock.calls.filter((c) => String(c[0]).includes('re-attach of launch')),
+    ).toHaveLength(0);
   });
 });

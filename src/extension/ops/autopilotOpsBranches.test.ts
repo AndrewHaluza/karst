@@ -487,6 +487,20 @@ describe('base-moved round text and budgets', () => {
     expect(await autopilotTick(r.deps)).toEqual({ kind: 'busy' });
     expect(busyLines()).toHaveLength(2);
   });
+
+  it('resetBusyReasonLog forgets the logged reason, so the same busy line is logged again', async () => {
+    setAgentState(store, id, 'running');
+    const r = rig();
+    const busyLines = (): string[] =>
+      lines(r.debug).filter((l) => l === '[ship] autopilot ticket AP-1: no round, the agent session runs');
+
+    expect(await autopilotTick(r.deps)).toEqual({ kind: 'busy' });
+    expect(busyLines()).toHaveLength(1);
+
+    resetBusyReasonLog();
+    expect(await autopilotTick(r.deps)).toEqual({ kind: 'busy' });
+    expect(busyLines()).toHaveLength(2);
+  });
 });
 
 describe('settle outcomes', () => {
