@@ -629,8 +629,8 @@ export function routeTicketFormAction(
       actions.setType(msg.id);
       return;
     case 'set-backend':
-      void actions.setBackend(msg.id);
-      return;
+      // Returned, so the panel reports an async rejection (a store write after the probe) as ok:false.
+      return actions.setBackend(msg.id);
     case 'analyze':
       actions.analyze(msg.prompt, msg.draft);
       return;

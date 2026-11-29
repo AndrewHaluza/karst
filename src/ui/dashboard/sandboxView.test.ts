@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
 import { buildSandboxView } from './sandboxView.js';
 import { buildSandbox } from './stateAgent.js';
+import { effectiveTicketBackend } from '../../agent/effectiveBackend.js';
 
 describe('buildSandboxView', () => {
   it('a host project (or none) still gets a host view, protected by the core OS sandbox only when opted in and supported', () => {
@@ -216,13 +217,34 @@ describe('buildSandboxView per-ticket backend (T1417)', () => {
     expect(buildSandboxView({ project: undefined, ticketOverride: 'sbx', core: 'claude' })).toMatchObject({ backend: 'sbx', actions: true });
   });
 
-  it('an unusable override keeps the project decision (the launch fails closed to the host)', () => {
+  it('an unusable override shows the fail-closed host run with its refusal, never the project sandbox', () => {
     // removed remote + host project: host
-    expect(buildSandboxView({ project: 'host', ticketOverride: 'ssh:gone', remotes: {}, core: 'claude' })).toMatchObject({ backend: 'host', actions: false });
-    // removed remote + sbx project: the project still decides
-    expect(buildSandboxView({ project: 'sbx', ticketOverride: 'ssh:gone', remotes: {}, core: 'claude' })).toMatchObject({ backend: 'sbx', actions: true });
+    expect(buildSandboxView({ project: 'host', ticketOverride: 'ssh:gone', remotes: {}, core: 'claude' })).toMatchObject({
+      backend: 'host', actions: false, note: "ticket backend ssh:gone not usable for claude: ssh: remote 'gone' is not in remotes",
+    });
+    // removed remote + sbx project: the launch runs on the host (effectiveTicketBackend), so the card does too
+    expect(buildSandboxView({ project: 'sbx', ticketOverride: 'ssh:gone', remotes: {}, core: 'claude', shell: { available: true, why: null } })).toEqual({
+      backend: 'host', core: 'claude', workspace: 'worktree', network: 'none (host)', actions: false, carry: false, hostProtection: 'prompted',
+      shell: { available: false, why: 'No sandbox yet' }, note: "ticket backend ssh:gone not usable for claude: ssh: remote 'gone' is not in remotes",
+    });
     // agy can never ssh
-    expect(buildSandboxView({ project: 'host', ticketOverride: 'ssh:devbox', remotes: { devbox }, core: 'antigravity' })).toMatchObject({ backend: 'host', actions: false });
+    expect(buildSandboxView({ project: 'host', ticketOverride: 'ssh:devbox', remotes: { devbox }, core: 'antigravity' })).toMatchObject({
+      backend: 'host', actions: false, note: 'ticket backend ssh:devbox not usable for antigravity: ssh backend unsupported',
+    });
+  });
+
+  it('the card and the launch agree on every override (effectiveTicketBackend)', () => {
+    const cases = [
+      { project: 'sbx' as const, override: 'ssh:gone' as const },
+      { project: 'sbx' as const, override: 'docker' as const },
+      { project: 'host' as const, override: 'ssh:devbox' as const },
+      { project: 'host' as const, override: 'sbx' as const },
+      { project: 'sbx' as const, override: 'host' as const },
+    ];
+    for (const { project, override } of cases) {
+      const launch = effectiveTicketBackend('claude', project, override, { devbox }).backend.replace(/^ssh:.*$/, 'ssh');
+      expect(buildSandboxView({ project, ticketOverride: override, remotes: { devbox }, core: 'claude' }).backend, `${project}/${override}`).toBe(launch);
+    }
   });
 
   it('a ticket opt-out keeps the actions of a sandbox the ticket still has', () => {

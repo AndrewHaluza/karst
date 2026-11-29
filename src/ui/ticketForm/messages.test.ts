@@ -486,6 +486,14 @@ describe('routeTicketFormAction', () => {
     };
   }
 
+  it('returns the set-backend promise, so the panel reports its rejection (T1417)', async () => {
+    const actions = spyActions();
+    const failure = new Error('store write failed');
+    vi.mocked(actions.setBackend).mockReturnValue(Promise.reject(failure));
+    await expect(routeTicketFormAction({ type: 'set-backend', id: 'sbx' }, actions)).rejects.toBe(failure);
+    expect(actions.setBackend).toHaveBeenCalledWith('sbx');
+  });
+
   it('parses and routes the D159 op-park actions, rejecting a bad park id', () => {
     expect(parseTicketFormMessage({ type: 'usage-limit-park-pick', parkId: 7 })).toEqual({
       type: 'usage-limit-park-pick',

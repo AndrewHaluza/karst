@@ -2807,6 +2807,41 @@ describe('buildTicketFormActions', () => {
     expect(buildTicketFormActions(deps)(noTicketCtx).setBackend('host')).toBeUndefined();
   });
 
+  it('an edit-mode save obeys the backend lock for a changed value, and keeps an unchanged one (T1417)', async () => {
+    const draft = {
+      key: 'P-SAVE-LOCK', title: 'renamed', description: '', repos: [], approach: null, agent: null, model: null,
+      ticketType: null, createInProvider: false, agentProvider: 'claude',
+    };
+    const t = createTicket(store, { key: 'P-SAVE-LOCK', title: 't' });
+    recordPlacement(store, t.id, { backend: 'sbx', core: 'claude', sandboxName: 'box', reason: null }, 'claude');
+
+    const lockedCtx = mkCtx(t.id);
+    await buildTicketFormActions({ ...deps, hasSandbox: async () => true })(lockedCtx).save({ ...draft, agentBackend: 'host' });
+    expect(getTicket(store, t.id)).toMatchObject({ agentBackend: null, title: 't' });
+    expect(lockedCtx.posted).toContainEqual(
+      expect.objectContaining({ type: 'error', message: expect.stringMatching(/Remove the sandbox first/) }),
+    );
+
+    const probeFailsCtx = mkCtx(t.id);
+    await buildTicketFormActions({ ...deps, hasSandbox: async () => { throw new Error('ssh down'); } })(probeFailsCtx).save({ ...draft, agentBackend: 'host' });
+    expect(getTicket(store, t.id).agentBackend).toBeNull();
+
+    const sessionCtx = mkCtx(t.id);
+    await buildTicketFormActions({ ...deps, hasSandbox: async () => false, isSessionOpen: () => true })(sessionCtx).save({ ...draft, agentBackend: 'host' });
+    expect(getTicket(store, t.id).agentBackend).toBeNull();
+    expect(sessionCtx.posted).toContainEqual(
+      expect.objectContaining({ type: 'error', message: 'Changes apply on the next start.' }),
+    );
+
+    const unchangedCtx = mkCtx(t.id);
+    await buildTicketFormActions({ ...deps, hasSandbox: async () => true })(unchangedCtx).save({ ...draft, agentBackend: '' });
+    expect(getTicket(store, t.id)).toMatchObject({ agentBackend: null, title: 'renamed' });
+
+    const freeCtx = mkCtx(t.id);
+    await buildTicketFormActions({ ...deps, hasSandbox: async () => false })(freeCtx).save({ ...draft, agentBackend: 'host' });
+    expect(getTicket(store, t.id).agentBackend).toBe('host');
+  });
+
   it('create submit refuses a backend the core cannot use', async () => {
     deps.manifest = {
       ...MANIFEST,

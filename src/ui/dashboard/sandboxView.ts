@@ -1,6 +1,6 @@
 import type { AgentBackend, RemoteDef, RemoteMode } from '../../manifest/types.js';
 import { isSshBackend, parseSshBackend, type TicketBackend } from '../../agent/backendChoices.js';
-import { ticketBackendUsable } from '../../agent/effectiveBackend.js';
+import { ticketBackendProblem } from '../../agent/effectiveBackend.js';
 import { DOCKER_CORES, SBX_CORES, SSH_CORES, SSH_DOCKER_CORES } from '../../agent/sandboxCores.js';
 import type { TicketPlacement } from '../../store/placement.js';
 
@@ -119,12 +119,14 @@ export function buildSandboxView(input: SandboxViewInput): DashboardSandboxView 
   }
 
   // A usable ticket override substitutes the project entry (T1417): the select can pick any backend
-  // the core can use. An unusable override (a removed remote, a core that cannot ssh) keeps the
-  // project decision, matching the launch's fail-closed host run.
+  // the core can use. An unusable override (a removed remote, a core that cannot ssh) shows the
+  // launch's fail-closed prompted host run with its refusal text (`effectiveTicketBackend`, arch:AC-31).
   const override = input.ticketOverride;
-  const project = override === null || override === undefined || override === 'host' || !ticketBackendUsable(input.core, override, input.remotes).ok
-    ? input.project
-    : override;
+  if (override !== null && override !== undefined && override !== 'host') {
+    const problem = ticketBackendProblem(input.core, override, input.remotes);
+    if (problem !== null) return onHost(false, problem);
+  }
+  const project = override === null || override === undefined || override === 'host' ? input.project : override;
   if (project === undefined || project === 'host') return onHost(false);
   // An opted-out ticket may still hold a sandbox from before, so its actions stay.
   if (input.ticketOverride === 'host') return onHost(true, 'ticket opted out of the sandbox backend');

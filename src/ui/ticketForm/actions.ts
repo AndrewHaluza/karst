@@ -464,6 +464,21 @@ function resolveDraftKey(
 }
 
 /**
+ * Why the ticket's backend cannot change now, or `null` (T1417): a recorded
+ * non-host placement whose probe is not proven absent (a rejected or missing
+ * probe locks), then an open session.
+ */
+async function backendChangeLock(deps: TicketFormActionsDeps, ticketId: number): Promise<string | null> {
+  const placement = getPlacement(deps.store, ticketId);
+  if (placement !== null && placement.backend !== 'host') {
+    const probe = deps.hasSandbox;
+    const present = probe === undefined ? true : await probe(ticketId).catch(() => true);
+    if (present) return BACKEND_SANDBOX_LOCK;
+  }
+  return deps.isSessionOpen?.(ticketId) === true ? BACKEND_SESSION_LOCK : null;
+}
+
+/**
  * Create-or-update the ticket from the ticket form's draft fields, and persist the
  * repo/approach/agent/model selection — the part `submit` and `save` share.
  * Binds a create-mode panel to the new ticket. Does NOT touch startTicket;
@@ -496,6 +511,15 @@ async function persistDraft(
     }).provider;
     const problem = ticketBackendProblem(core, input.agentBackend, deps.manifest.remotes);
     if (problem !== null) throw new Error(problem);
+  }
+  // A bound ticket's Save/Submit re-sends the select's value: a CHANGED value obeys the
+  // same sandbox/session lock as `setBackend`, so a stale page cannot move the work.
+  if (ctx.ticketId !== undefined && input.agentBackend !== undefined) {
+    const stored = getTicket(deps.store, ctx.ticketId).agentBackend ?? '';
+    if (input.agentBackend !== stored) {
+      const lock = await backendChangeLock(deps, ctx.ticketId);
+      if (lock !== null) throw new Error(lock);
+    }
   }
   // The key is optional on the webview's manual-entry path (§ manual ticket
   // creation): a blank key means "derive one from the title now" (the webview
