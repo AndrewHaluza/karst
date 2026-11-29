@@ -293,5 +293,51 @@ export const ticketFormVariants = (): Variant[] => {
         ],
       }),
     ),
+    // T1417: per-ticket Sandbox backend select — create and edit, locked and
+    // unlocked, at the three width tiers (ui:RD-TIERS). The select lives in the
+    // existing settings block, so these are screenshot-only states.
+    ...(() => {
+      const allowed = {
+        claude: ['host', 'sbx', 'ssh:devbox'],
+        codex: ['host', 'sbx', 'ssh:devbox'],
+        opencode: ['host', 'docker', 'ssh:devbox', 'ssh:dock'],
+        opencode2: ['host', 'docker', 'ssh:devbox', 'ssh:dock'],
+        agy: ['host', 'docker'],
+        antigravity: ['host', 'docker'],
+      };
+      const remotes = [
+        { name: 'devbox', mode: 'direct' },
+        { name: 'dock', mode: 'docker' },
+      ];
+      const page = (over: Record<string, unknown>) =>
+        withState({
+          ...REALISTIC_TICKET_FORM,
+          ...edit,
+          title: REALISTIC_TICKET_FORM.title,
+          agentProviders: ['claude', 'codex', 'opencode', 'opencode2', 'antigravity'],
+          agentBackends: { claude: 'sbx', opencode: 'docker' },
+          remotes,
+          allowedBackends: allowed,
+          defaultAgentProvider: 'claude',
+          selectedAgentProvider: 'claude',
+          selectedBackend: 'ssh:devbox',
+          backendLocked: null,
+          sessionOpen: false,
+          ...over,
+        });
+      const locked = 'Remove the sandbox first (dashboard → Remove)';
+      const create = { mode: 'create', ticketId: undefined, refLabel: undefined, selectedBackend: null };
+      const tiers: readonly [string, number][] = [
+        ['wide', 1212],
+        ['mid', 800],
+        ['narrow', 400],
+      ];
+      return tiers.flatMap(([tier, width]) => [
+        variant('ticketForm', `backend-edit-${tier}`, () => page({}), { width, skipLayout: true }),
+        variant('ticketForm', `backend-edit-locked-${tier}`, () => page({ backendLocked: locked }), { width, skipLayout: true }),
+        variant('ticketForm', `backend-create-${tier}`, () => page(create), { width, skipLayout: true }),
+        variant('ticketForm', `backend-create-locked-${tier}`, () => page({ ...create, backendLocked: locked }), { width, skipLayout: true }),
+      ]);
+    })(),
   ];
 };

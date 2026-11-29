@@ -158,7 +158,8 @@ export const SWEEP_BUDGET: Readonly<Record<ViewId, SweepCount>> = {
   // T1301 SET-63 realistic-create / graph-roles / error at ALL_THEMES, SET-56's HC realistic-create-switches (Auto-improve Off), and SET-65's open approach picker, @ui:UI-R57: 7 screenshots (3 variants x 2 added themes = +6, the HC switch variant = +1); skipLayout, because the switch toggle adds no geometry and the realistic create page already runs it.
   // T1308 graph-roles-legacy-core / graph-roles-legacy-core-tight-320 (a graph ticket with a stale core: the preset-only picker, arch:AC-63), @ui:UI-R57: 2 variants x 1 theme (dark) (+2 screenshots) and their layout runs (+5).
   // T1357 realistic-create removed: the populated page now renders the same realistic create state at ALL_THEMES, @ui:VISUAL-VARIANTS (-3 screenshots; the layout run stays, now under populated).
-  ticketForm: { screenshots: 38, layout: 100 },
+  // T1417 per-ticket Sandbox backend select (@ui:RD-TIERS): edit, edit-locked, create, create-locked x wide/mid/narrow, 1 theme (dark) (+12 screenshots; skipLayout, no layout runs).
+  ticketForm: { screenshots: 50, layout: 100 },
   // T1302 state matrix (@ui:UI-R57): populated-narrow/tight, long-key wide + mid, host-failure, and the five
   // quota states (+14 screenshots); their layout runs add 6 distinct pages x 6 widths and 8 pages x the 360 tier (+44).
   usage: { screenshots: 24, layout: 84 },

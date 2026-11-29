@@ -519,19 +519,28 @@ describe('ticket + stage persistence', () => {
     expect(getTicket(store, t.id)?.agentPreset).toBeNull();
   });
 
-  it('persists and clears a per-ticket host opt-out', () => {
+  it('persists and clears a per-ticket backend, including backends the project does not select', () => {
     const t = createTicket(store, { key: 'A-1', title: 'T' });
     expect(getTicket(store, t.id).agentBackend).toBeNull();
-    updateTicketFields(store, t.id, { agentBackend: 'host' });
-    expect(getTicket(store, t.id).agentBackend).toBe('host');
+    for (const value of ['host', 'sbx', 'docker', 'ssh:devbox'] as const) {
+      updateTicketFields(store, t.id, { agentBackend: value });
+      expect(getTicket(store, t.id).agentBackend).toBe(value);
+    }
     updateTicketFields(store, t.id, { agentBackend: '' });
     expect(getTicket(store, t.id).agentBackend).toBeNull();
   });
 
-  it('refuses a per-ticket opt-IN to a backend, and ignores a stray stored value', () => {
+  it('refuses text that is not a backend, and reads a stray stored value as inherit', () => {
     const t = createTicket(store, { key: 'A-1', title: 'T' });
-    expect(() => updateTicketFields(store, t.id, { agentBackend: 'sbx' as never })).toThrow(/must be 'host'/);
-    store.db.prepare("UPDATE tickets SET agent_backend = 'sbx' WHERE id = ?").run(t.id);
+    updateTicketFields(store, t.id, { agentBackend: 'host' });
+    for (const bad of ['ssh:Bad Name', 'ssh:', 'foo']) {
+      expect(() => updateTicketFields(store, t.id, { agentBackend: bad as never })).toThrow(/agentBackend override must be/);
+      // The refused write changed nothing.
+      expect(getTicket(store, t.id).agentBackend).toBe('host');
+    }
+    store.db.prepare("UPDATE tickets SET agent_backend = 'foo' WHERE id = ?").run(t.id);
+    expect(getTicket(store, t.id).agentBackend).toBeNull();
+    store.db.prepare("UPDATE tickets SET agent_backend = 'ssh:Bad Name' WHERE id = ?").run(t.id);
     expect(getTicket(store, t.id).agentBackend).toBeNull();
   });
 

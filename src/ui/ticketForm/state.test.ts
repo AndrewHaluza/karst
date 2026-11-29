@@ -2,13 +2,14 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { join } from 'node:path';
 import { openStore, type Store } from '../../store/db.js';
 import { createTicket, updateTicketFields } from '../../store/tickets.js';
+import { recordPlacement } from '../../store/placement.js';
 import { addRelation } from '../../store/ticketRelations.js';
 import { insertAttachment } from '../../store/attachments.js';
 import { setStage } from '../../store/stages.js';
 import { upsertProject } from '../../store/projects.js';
 import { createPlanningSession } from '../../store/planningSessions.js';
 import { insertProposal, markProposalAccepted } from '../../store/planningProposals.js';
-import { applyPrefill, buildTicketFormState } from './state.js';
+import { applyPrefill, buildTicketFormState, BACKEND_SANDBOX_LOCK, BACKEND_SESSION_LOCK } from './state.js';
 import type { Manifest, RepositoryDef } from '../../manifest/types.js';
 import {
   fullPreset,
@@ -675,6 +676,53 @@ describe('buildTicketFormState — sandbox backend override', () => {
     const state = buildTicketFormState(store, { ...MANIFEST, agentBackends: { opencode: 'docker' } }, () => [], () => [], t.id);
     expect(state.agentBackends).toEqual({ opencode: 'docker' });
     expect(state.selectedBackend).toBe('host');
+  });
+
+  it('surfaces a full per-ticket backend override in edit mode', () => {
+    const t = createTicket(store, { key: 'A-2', title: 'T' });
+    updateTicketFields(store, t.id, { agentBackend: 'ssh:devbox' });
+    const state = buildTicketFormState(store, MANIFEST, () => [], () => [], t.id);
+    expect(state.selectedBackend).toBe('ssh:devbox');
+  });
+
+  const REMOTES = {
+    devbox: { host: 'vm', user: 'dev', mode: 'direct' as const, remoteDir: '/srv/karst' },
+    dock: { host: 'vm2', user: 'dev', mode: 'docker' as const, remoteDir: '/srv/karst' },
+  };
+
+  it('lists the declared remotes and the allowed backends per core', () => {
+    const state = buildTicketFormState(
+      store,
+      { ...MANIFEST, remotes: REMOTES, agentBackends: { claude: 'sbx', opencode: 'docker' } },
+      () => [],
+      () => [],
+    );
+    expect(state.remotes).toEqual([
+      { name: 'devbox', mode: 'direct' },
+      { name: 'dock', mode: 'docker' },
+    ]);
+    expect(state.allowedBackends.claude).toEqual(['host', 'sbx', 'ssh:devbox']);
+    expect(state.allowedBackends.codex).toEqual(['host', 'sbx', 'ssh:devbox']);
+    expect(state.allowedBackends.opencode).toEqual(['host', 'docker', 'ssh:devbox', 'ssh:dock']);
+    // agy never runs over ssh (arch:AC-26); both spellings carry the docker list.
+    expect(state.allowedBackends.agy).toEqual(['host', 'docker']);
+    expect(state.allowedBackends.antigravity).toEqual(['host', 'docker']);
+  });
+
+  it('locks the backend select while a sandbox exists; only a proven absent probe unlocks it', () => {
+    const t = createTicket(store, { key: 'A-3', title: 'T' });
+    recordPlacement(store, t.id, { backend: 'sbx', core: 'claude', sandboxName: 'box', reason: null }, 'claude');
+    const lock = (present: boolean | undefined) =>
+      buildTicketFormState(store, MANIFEST, () => [], () => [], t.id, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => present).backendLocked;
+    expect(lock(undefined)).toBe(BACKEND_SANDBOX_LOCK);
+    expect(lock(true)).toBe(BACKEND_SANDBOX_LOCK);
+    expect(lock(false)).toBeNull();
+  });
+
+  it('locks the backend select while a session is open', () => {
+    const t = createTicket(store, { key: 'A-4', title: 'T' });
+    const state = buildTicketFormState(store, MANIFEST, () => [], () => [], t.id, () => true);
+    expect(state.backendLocked).toBe(BACKEND_SESSION_LOCK);
   });
 });
 

@@ -264,21 +264,27 @@ describe('parseTicketFormMessage', () => {
     expect(parseTicketFormMessage({ type: 'set-type', id: 7 })).toBeNull();
   });
 
-  it('carries agentBackend on submit/save only as host or empty; rejects others', () => {
+  it('carries agentBackend on submit/save as any accepted backend or empty; rejects others', () => {
     const base = { key: 'P-1', title: 't', description: 'd' };
-    for (const type of ['submit', 'save']) {
-      expect(parseTicketFormMessage({ type, ...base, agentBackend: 'host' })).toMatchObject({ agentBackend: 'host' });
-      expect(parseTicketFormMessage({ type, ...base, agentBackend: '' })).toMatchObject({ agentBackend: '' });
-      expect(parseTicketFormMessage({ type, ...base, agentBackend: 'sbx' })).toBeNull();
+    for (const type of ['submit', 'save'] as const) {
+      for (const value of ['host', 'sbx', 'docker', 'ssh:devbox', '']) {
+        expect(parseTicketFormMessage({ type, ...base, agentBackend: value })).toMatchObject({ agentBackend: value });
+      }
+      expect(parseTicketFormMessage({ type, ...base, agentBackend: 'ssh:Bad Name' })).toBeNull();
+      expect(parseTicketFormMessage({ type, ...base, agentBackend: 'ssh:' })).toBeNull();
+      expect(parseTicketFormMessage({ type, ...base, agentBackend: 'foo' })).toBeNull();
       expect(parseTicketFormMessage({ type, ...base, agentBackend: 7 })).toBeNull();
       expect(parseTicketFormMessage({ type, ...base })).not.toHaveProperty('agentBackend');
     }
   });
 
-  it('accepts set-backend only as host or the empty inherit choice', () => {
-    expect(parseTicketFormMessage({ type: 'set-backend', id: 'host' })).toEqual({ type: 'set-backend', id: 'host' });
-    expect(parseTicketFormMessage({ type: 'set-backend', id: '' })).toEqual({ type: 'set-backend', id: '' });
-    expect(parseTicketFormMessage({ type: 'set-backend', id: 'sbx' })).toBeNull();
+  it('accepts set-backend as any accepted backend or the empty inherit choice', () => {
+    for (const id of ['host', 'sbx', 'docker', 'ssh:devbox', '']) {
+      expect(parseTicketFormMessage({ type: 'set-backend', id })).toEqual({ type: 'set-backend', id });
+    }
+    expect(parseTicketFormMessage({ type: 'set-backend', id: 'ssh:Bad Name' })).toBeNull();
+    expect(parseTicketFormMessage({ type: 'set-backend', id: 'ssh:' })).toBeNull();
+    expect(parseTicketFormMessage({ type: 'set-backend', id: 'foo' })).toBeNull();
     expect(parseTicketFormMessage({ type: 'set-backend', id: 7 })).toBeNull();
   });
 
@@ -479,6 +485,14 @@ describe('routeTicketFormAction', () => {
       closeForm: vi.fn(),
     };
   }
+
+  it('returns the set-backend promise, so the panel reports its rejection (T1417)', async () => {
+    const actions = spyActions();
+    const failure = new Error('store write failed');
+    vi.mocked(actions.setBackend).mockReturnValue(Promise.reject(failure));
+    await expect(routeTicketFormAction({ type: 'set-backend', id: 'sbx' }, actions)).rejects.toBe(failure);
+    expect(actions.setBackend).toHaveBeenCalledWith('sbx');
+  });
 
   it('parses and routes the D159 op-park actions, rejecting a bad park id', () => {
     expect(parseTicketFormMessage({ type: 'usage-limit-park-pick', parkId: 7 })).toEqual({

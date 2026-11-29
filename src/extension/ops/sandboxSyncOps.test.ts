@@ -164,8 +164,53 @@ describe('backendSessionOptions per-ticket opt-out and visible fallback (arch:AC
     }));
   });
 
-  it('adds nothing when neither project nor ticket picks a backend', () => {
-    expect(backendSessionOptions({ ...base, backends: undefined, ticketOverride: 'host' })).toEqual({});
+  it('adds nothing when there is no project map and no ticket override', () => {
+    expect(backendSessionOptions({ ...base, backends: undefined })).toEqual({});
+    expect(backendSessionOptions({ ...base, backends: undefined, ticketOverride: null })).toEqual({});
+  });
+
+  it('a ticket-only override reaches the resolver through a one-entry map (T1417)', async () => {
+    const resolve = vi.fn().mockResolvedValue(onHost('agentBackends.claude: host'));
+    const opts = backendSessionOptions({
+      ...base,
+      backends: undefined,
+      ticketOverride: 'ssh:devbox',
+      remotes: { devbox: { host: 'vm', user: 'karst', mode: 'direct', remoteDir: '/srv/karst' } },
+      resolve,
+      warn: vi.fn(),
+    });
+    await opts.resolveRunner!();
+    expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+      backends: { claude: 'ssh:devbox' },
+      remotes: { devbox: { host: 'vm', user: 'karst', mode: 'direct', remoteDir: '/srv/karst' } },
+    }));
+  });
+
+  it('an override the core cannot use runs prompted on the host with the full reason (T1417)', async () => {
+    const warn = vi.fn();
+    const resolve = vi.fn();
+    const opts = backendSessionOptions({ ...base, backends: undefined, ticketOverride: 'ssh:gone', remotes: {}, resolve, warn });
+    const out = await opts.resolveRunner!();
+    const reason = "ticket backend ssh:gone not usable for claude: ssh: remote 'gone' is not in remotes";
+    expect(out).toEqual({ runner: HOST_SESSION_RUNNER, line: `host (${reason})` });
+    expect(warn).toHaveBeenCalledWith(`K-7 runs prompted on the host: ${reason}`);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('an unusable override logs its backend line and needs no warn callback (T1417)', async () => {
+    const info = vi.fn();
+    const opts = backendSessionOptions({ ...base, info, backends: undefined, ticketOverride: 'ssh:gone', remotes: {}, resolve: vi.fn() });
+    opts.onBackend!('host (x)');
+    expect(info).toHaveBeenCalledWith('[session] ticket K-7 backend: host (x)');
+    await expect(opts.resolveRunner!()).resolves.toMatchObject({ runner: HOST_SESSION_RUNNER });
+  });
+
+  it('a multi-repo ticket stays host with any override (T1417)', async () => {
+    const resolve = vi.fn();
+    const out = await backendSessionOptions({ ...base, backends: undefined, ticketOverride: 'sbx', resolve, worktreeCount: 2 }).resolveRunner!();
+    expect(out.runner.kind).toBe('host');
+    expect(out.line).toContain('multi-repo');
+    expect(resolve).not.toHaveBeenCalled();
   });
 });
 

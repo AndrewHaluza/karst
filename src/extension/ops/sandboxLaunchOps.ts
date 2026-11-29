@@ -171,8 +171,9 @@ export async function guardLaunchResume(input: ResumeGuardLaunch): Promise<strin
 }
 
 import { backendForCore } from '../../agent/backendChoices.js';
-import { ticketBackendSetting } from '../../agent/effectiveBackend.js';
-import type { AgentBackends } from '../../agent/backendChoices.js';
+import { effectiveTicketBackend } from '../../agent/effectiveBackend.js';
+import type { AgentBackends, TicketBackend } from '../../agent/backendChoices.js';
+import type { RemoteDef } from '../../manifest/types.js';
 export const HOST_FALLBACK_RETRY = 'Retry';
 export const HOST_FALLBACK_HOST = 'Sync and remove sandbox, then run on host with a fresh session';
 
@@ -263,13 +264,17 @@ async function accountBlockChoice<T extends { readonly sandboxed: boolean }>(inp
   return ok ? { kind: 'launched', backend, freshSession: false } : { kind: 'cancelled' };
 }
 
-export function wantsSandboxBackend(backends: AgentBackends | undefined, core: string, override: 'host' | null | undefined): boolean {
-  return (ticketBackendSetting(backendForCore(backends, core), override) ?? 'host') !== 'host';
+/**
+ * The launch asks for a sandbox backend: a ticket-only override counts, and an override the core
+ * cannot use does not (the launch fails closed to a prompted host run instead, T1417).
+ */
+export function wantsSandboxBackend(backends: AgentBackends | undefined, core: string, override: TicketBackend | null | undefined, remotes?: Readonly<Record<string, RemoteDef>>): boolean {
+  return effectiveTicketBackend(core, backendForCore(backends, core), override, remotes).backend !== 'host';
 }
 
-/** The ticket resolves to the sbx backend (not host, not Docker): only these launches take the host-memory gate. */
-export function wantsSbxBackend(backends: AgentBackends | undefined, core: string, override: 'host' | null | undefined): boolean {
-  return ticketBackendSetting(backendForCore(backends, core), override) === 'sbx';
+/** The ticket resolves to the sbx backend (not host, not Docker, not ssh): only these launches take the host-memory gate. */
+export function wantsSbxBackend(backends: AgentBackends | undefined, core: string, override: TicketBackend | null | undefined, remotes?: Readonly<Record<string, RemoteDef>>): boolean {
+  return effectiveTicketBackend(core, backendForCore(backends, core), override, remotes).backend === 'sbx';
 }
 
 /** The two prompts of the host-fallback choice, over any `showWarningMessage`. */

@@ -4,6 +4,7 @@ import { resolveEffortForProvider } from '../../agent/models.js';
 import { buildAgentSessionView, agentSwitchCoreChoices, agentSwitchModelChoices } from '../../agent/sessionSwitch.js';
 import { bundledModelCatalog } from '../../agent/modelCatalog.js';
 import { backendForCore } from '../../agent/backendChoices.js';
+import { effectiveTicketBackend } from '../../agent/effectiveBackend.js';
 import type { TicketPlacement } from '../../store/placement.js';
 import { buildSandboxView } from './sandboxView.js';
 import type { DashboardAgentContext, DashboardState } from './stateTypes.js';
@@ -182,16 +183,20 @@ export function buildSandbox(
   placement?: TicketPlacement | null,
 ): DashboardState['sandbox'] {
   const project = placement ? placement.backend : backendForCore(agentContext.agentBackends, sessionCore);
-  // The shell probe lists sandboxes, so a host run (project or ticket opt-out) never triggers it.
-  const sandboxed = project !== 'host' && ticket.agentBackend !== 'host';
+  // The effective backend is the placement, else the ticket override when the core can use it, else
+  // the project entry (T1417). The shell probe lists sandboxes, so a host run never triggers it.
+  const effective = placement
+    ? project
+    : effectiveTicketBackend(sessionCore, backendForCore(agentContext.agentBackends, sessionCore), ticket.agentBackend, agentContext.remotes).backend;
+  const sandboxed = effective !== 'host';
   return buildSandboxView({
     project,
     ticketOverride: ticket.agentBackend,
+    remotes: agentContext.remotes,
     core: sessionCore,
     rewritten: agentContext.sandboxRewritten?.(ticket.id) ?? false,
     shell: sandboxed ? agentContext.sandboxShell?.(ticket.id) : undefined,
     agentSandbox: agentContext.agentSandbox,
-    remotes: agentContext.remotes,
     placement,
   });
 }

@@ -7,7 +7,10 @@ import { formatId, formatTicketRef } from '../../model/entityId.js';
 import { listAttachments } from '../../store/attachments.js';
 import { attachmentPath } from '../../attachments/paths.js';
 import type { AttachmentKind } from '../../attachments/kinds.js';
-import type { Manifest, ApproachDef, TicketProvider, AgentProvider, AgentBackend } from '../../manifest/types.js';
+import type { Manifest, ApproachDef, TicketProvider, AgentProvider, AgentBackend, RemoteDef } from '../../manifest/types.js';
+import { BACKEND_CORES, allowedBackends, parseTicketBackend, type TicketBackend } from '../../agent/backendChoices.js';
+import { ticketBackendUsable } from '../../agent/effectiveBackend.js';
+import { getPlacement } from '../../store/placement.js';
 import { unclassifiedRepos, scoreRepos } from '../../workflow/classify/gate.js';
 import type { PoolAgent } from '../../agents/pool.js';
 import { modelsForProvider, type ModelOption } from '../../agent/models.js';
@@ -147,6 +150,42 @@ export interface DesignConstraintsView {
 
 export type { BriefSource };
 
+/** One declared `remotes.<name>` target as the backend picker needs it (T1417). */
+export interface RemoteChoice {
+  name: string;
+  mode: 'direct' | 'docker';
+}
+
+/** The lock text while the ticket has a sandbox or a remote workspace (T1417). */
+export const BACKEND_SANDBOX_LOCK = 'Remove the sandbox first (dashboard → Remove)';
+
+/** The lock text while a session is open (the pre-existing lock). */
+export const BACKEND_SESSION_LOCK = 'Changes apply on the next start.';
+
+/** The backend values each core may use, built from the one usability rule (T1417). */
+function allowedBackendsByCore(
+  remotes: Readonly<Record<string, RemoteDef>> | undefined,
+): Record<string, TicketBackend[]> {
+  const declared = Object.entries(remotes ?? {});
+  const out: Record<string, TicketBackend[]> = {};
+  // Both spellings: the webview sees session-provider names (`antigravity`), the
+  // manifest uses `agy`.
+  for (const core of [...BACKEND_CORES, 'antigravity']) {
+    const values = new Set<TicketBackend>(allowedBackends(core));
+    for (const [name] of declared) {
+      const value: TicketBackend = `ssh:${name}`;
+      if (ticketBackendUsable(core, value, remotes).ok) values.add(value);
+    }
+    out[core] = [...values];
+  }
+  return out;
+}
+
+/** `remotes` as an ordered list (the manifest's own order). */
+function remoteChoices(remotes: Readonly<Record<string, RemoteDef>> | undefined): RemoteChoice[] {
+  return Object.entries(remotes ?? {}).map(([name, def]) => ({ name, mode: def.mode }));
+}
+
 /** Where a stored brief came from (the rule lives in `model/briefSource.ts`, shared with the dashboard drawer). */
 function briefSourceOf(
   store: Store,
@@ -277,8 +316,18 @@ export interface TicketFormState {
   defaultAgentPreset: string | null;
   /** Per-ticket preset override; null = inherit `manifest.defaultAgentPreset`. */
   selectedAgentPreset: string | null;
-  /** The manifest `agentBackends` map (empty when absent). The webview picks the entry of the session core (`backendForCore`) and shows the picker when any entry is a sandbox. */
+  /** The manifest `agentBackends` map (empty when absent). The webview picks the entry of the session core (`backendForCore`) and shows the picker when any entry is a sandbox or any remote is declared. */
   agentBackends: Record<string, AgentBackend>;
+  /** Every declared `remotes.<name>` target, in manifest order (T1417). */
+  remotes: RemoteChoice[];
+  /** The backend values the effective core may use: `host`, `sbx`/`docker`, each usable `ssh:<remote>` (T1417). */
+  allowedBackends: Record<string, TicketBackend[]>;
+  /**
+   * Why the backend select is locked, or null when it is editable: the ticket
+   * has a sandbox/remote workspace (`Remove the sandbox first …`), or a session
+   * is open (`Changes apply on the next start.`).
+   */
+  backendLocked: string | null;
   /** Core each manifest preset resolves to for the implementation capability, by preset name. */
   presetCores: Record<string, AgentProvider>;
   /**
@@ -289,8 +338,8 @@ export interface TicketFormState {
    * or model typed on the ticket is not folded in.
    */
   graphRoles: Record<string, Record<string, readonly GraphRoleLine[]>>;
-  /** Per-ticket opt-out; `'host'` = run on host, null = follow the project. */
-  selectedBackend: 'host' | null;
+  /** Per-ticket backend override (`TicketBackend`), or null = follow the project entry (T1417). */
+  selectedBackend: TicketBackend | null;
   /** Conventional-commit types offered by the type picker. */
   ticketTypes: string[];
   /** Per-ticket type; null = inherit `conventions.defaultType`. */
@@ -437,6 +486,12 @@ export function buildTicketFormState(
    * proposal prefill), so create mode resolves effective subtask defaults.
    */
   subtaskParentId?: number | null,
+  /**
+   * Whether a sandbox still exists for a ticket (host-side, async in reality).
+   * `true` and `undefined` (unknown) both lock the backend select; only a proven
+   * `false` (probe `absent`) unlocks it — fail closed, like `hasSandbox` (D826).
+   */
+  sandboxPresent: (ticketId: number) => boolean | undefined = () => undefined,
 ): TicketFormState {
   // The built-in overlay seam: the ticket form resolves packaged built-ins
   // ONLY through `withBuiltInApproaches` (design, Selection and Enablement).
@@ -569,6 +624,9 @@ export function buildTicketFormState(
       graphRoles,
       selectedAgentPreset: null,
       agentBackends: { ...manifest.agentBackends },
+      remotes: remoteChoices(manifest.remotes),
+      allowedBackends: allowedBackendsByCore(manifest.remotes),
+      backendLocked: null,
       presetCores,
       selectedBackend: null,
       ticketTypes: [...TICKET_TYPES],
@@ -596,6 +654,17 @@ export function buildTicketFormState(
       tags: [],
     }).map((r) => [r.repo, r.score]),
   );
+  // The backend select locks while the ticket has a sandbox/remote workspace
+  // (recorded placement not host, and the probe is not proven `absent`) and
+  // while a session is open. The sandbox lock wins: the user must remove it first.
+  const placement = getPlacement(store, ticketId);
+  const sandboxLocked =
+    placement !== null && placement.backend !== 'host' && sandboxPresent(ticketId) !== false;
+  const backendLocked = sandboxLocked
+    ? BACKEND_SANDBOX_LOCK
+    : isSessionOpen(ticketId)
+      ? BACKEND_SESSION_LOCK
+      : null;
   return {
     mode: 'edit',
     ticketId,
@@ -642,8 +711,11 @@ export function buildTicketFormState(
     graphRoles,
     selectedAgentPreset: ticket.agentPreset ?? null,
     agentBackends: { ...manifest.agentBackends },
+    remotes: remoteChoices(manifest.remotes),
+    allowedBackends: allowedBackendsByCore(manifest.remotes),
+    backendLocked,
     presetCores,
-    selectedBackend: ticket.agentBackend ?? null,
+    selectedBackend: parseTicketBackend(ticket.agentBackend),
     ticketTypes: [...TICKET_TYPES],
     selectedType: ticket.type ?? null,
     defaultType: resolveTicketType({ type: null }, manifest.conventions),

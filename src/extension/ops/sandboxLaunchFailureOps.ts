@@ -1,8 +1,29 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { formatLaunchFailure, isSandboxStopped } from '../../agent/launchCapture.js';
+import { backendForCore, type AgentBackends, type TicketBackend } from '../../agent/backendChoices.js';
+import { effectiveTicketBackend } from '../../agent/effectiveBackend.js';
+import type { RemoteDef } from '../../manifest/types.js';
 import type { Notify } from './notify.js';
 import { DOCKER_MEMORY_HELP_TEXT } from './sandboxSetupOp.js';
+
+/** What decides whether a launch can die inside a sandbox and needs the failure options. */
+export interface SandboxLaunchFailureGate {
+  readonly backends: AgentBackends | undefined;
+  readonly remotes: Readonly<Record<string, RemoteDef>> | undefined;
+  readonly core: string;
+  readonly override: TicketBackend | null | undefined;
+}
+
+/**
+ * Whether `sandboxLaunchFailureOptions` applies to this launch (T1417): the effective backend (a
+ * usable ticket override, else the project entry of the core) is not `host`. An unusable override
+ * resolves to a prompted host run, so it gets NO capture, removal or `not-started` mark; a
+ * ticket-only sandbox gets all of them.
+ */
+export function sandboxLaunchFailureApplies(input: SandboxLaunchFailureGate): boolean {
+  return effectiveTicketBackend(input.core, backendForCore(input.backends, input.core), input.override, input.remotes).backend !== 'host';
+}
 
 export interface SandboxLaunchFailureInput {
   readonly ticketId: number;

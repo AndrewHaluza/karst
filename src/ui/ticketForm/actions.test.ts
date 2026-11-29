@@ -25,6 +25,7 @@ import {
   type StartTicketOptions,
   REVIEW_STALLED_START_MESSAGE,
 } from './actions.js';
+import { recordPlacement } from '../../store/placement.js';
 import { addRelation, isBlocked, listBlockers } from '../../store/ticketRelations.js';
 import type { TicketFormActionsCtx } from './panel.js';
 import { routeTicketFormAction } from './messages.js';
@@ -2763,23 +2764,99 @@ describe('buildTicketFormActions', () => {
     expect(reloaded.effort).toBeNull();
   });
 
-  it('setBackend persists a host opt-out and clears it, re-pushing state', () => {
+  it('setBackend persists any usable backend and clears it, re-pushing state', async () => {
+    deps.manifest = {
+      ...MANIFEST,
+      remotes: { devbox: { host: 'vm', user: 'u', mode: 'direct', remoteDir: '/w' } },
+    };
     const t = createTicket(store, { key: 'P-BACKEND', title: 't' });
     const ctx = mkCtx(t.id);
     const actions = buildTicketFormActions(deps)(ctx);
-    actions.setBackend('host');
-    expect(getTicket(store, t.id).agentBackend).toBe('host');
-    actions.setBackend('');
+    await actions.setBackend('ssh:devbox');
+    expect(getTicket(store, t.id).agentBackend).toBe('ssh:devbox');
+    await actions.setBackend('');
     expect(getTicket(store, t.id).agentBackend).toBeNull();
     expect(ctx.pushes).toBe(2);
   });
 
-  it('setBackend refuses an opt-in and does nothing without a ticket', () => {
+  it('setBackend refuses a change while a sandbox exists, and an unusable value', async () => {
+    deps.manifest = {
+      ...MANIFEST,
+      remotes: { devbox: { host: 'vm', user: 'u', mode: 'direct', remoteDir: '/w' } },
+    };
     const t = createTicket(store, { key: 'P-BACKEND-2', title: 't' });
-    const actions = buildTicketFormActions(deps)(mkCtx(t.id));
-    expect(() => actions.setBackend('sbx' as never)).toThrow();
+    recordPlacement(store, t.id, { backend: 'sbx', core: 'claude', sandboxName: 'box', reason: null }, 'claude');
+    const lockedCtx = mkCtx(t.id);
+    const locked = buildTicketFormActions({ ...deps, hasSandbox: async () => true })(lockedCtx);
+    await locked.setBackend('host');
     expect(getTicket(store, t.id).agentBackend).toBeNull();
-    expect(() => buildTicketFormActions(deps)(mkCtx(undefined)).setBackend('host')).not.toThrow();
+    expect(lockedCtx.posted).toContainEqual(
+      expect.objectContaining({ type: 'error', message: expect.stringMatching(/Remove the sandbox first/) }),
+    );
+
+    updateTicketFields(store, t.id, { agentProvider: 'antigravity' });
+    const unusableCtx = mkCtx(t.id);
+    const unusable = buildTicketFormActions({ ...deps, hasSandbox: async () => false })(unusableCtx);
+    await unusable.setBackend('ssh:devbox');
+    expect(getTicket(store, t.id).agentBackend).toBeNull();
+    expect(unusableCtx.posted).toContainEqual(
+      expect.objectContaining({ type: 'error', message: expect.stringMatching(/not usable for antigravity/) }),
+    );
+
+    const noTicketCtx = mkCtx(undefined);
+    expect(buildTicketFormActions(deps)(noTicketCtx).setBackend('host')).toBeUndefined();
+  });
+
+  it('an edit-mode save obeys the backend lock for a changed value, and keeps an unchanged one (T1417)', async () => {
+    const draft = {
+      key: 'P-SAVE-LOCK', title: 'renamed', description: '', repos: [], approach: null, agent: null, model: null,
+      ticketType: null, createInProvider: false, agentProvider: 'claude',
+    };
+    const t = createTicket(store, { key: 'P-SAVE-LOCK', title: 't' });
+    recordPlacement(store, t.id, { backend: 'sbx', core: 'claude', sandboxName: 'box', reason: null }, 'claude');
+
+    const lockedCtx = mkCtx(t.id);
+    await buildTicketFormActions({ ...deps, hasSandbox: async () => true })(lockedCtx).save({ ...draft, agentBackend: 'host' });
+    expect(getTicket(store, t.id)).toMatchObject({ agentBackend: null, title: 't' });
+    expect(lockedCtx.posted).toContainEqual(
+      expect.objectContaining({ type: 'error', message: expect.stringMatching(/Remove the sandbox first/) }),
+    );
+
+    const probeFailsCtx = mkCtx(t.id);
+    await buildTicketFormActions({ ...deps, hasSandbox: async () => { throw new Error('ssh down'); } })(probeFailsCtx).save({ ...draft, agentBackend: 'host' });
+    expect(getTicket(store, t.id).agentBackend).toBeNull();
+
+    const sessionCtx = mkCtx(t.id);
+    await buildTicketFormActions({ ...deps, hasSandbox: async () => false, isSessionOpen: () => true })(sessionCtx).save({ ...draft, agentBackend: 'host' });
+    expect(getTicket(store, t.id).agentBackend).toBeNull();
+    expect(sessionCtx.posted).toContainEqual(
+      expect.objectContaining({ type: 'error', message: 'Changes apply on the next start.' }),
+    );
+
+    const unchangedCtx = mkCtx(t.id);
+    await buildTicketFormActions({ ...deps, hasSandbox: async () => true })(unchangedCtx).save({ ...draft, agentBackend: '' });
+    expect(getTicket(store, t.id)).toMatchObject({ agentBackend: null, title: 'renamed' });
+
+    const freeCtx = mkCtx(t.id);
+    await buildTicketFormActions({ ...deps, hasSandbox: async () => false })(freeCtx).save({ ...draft, agentBackend: 'host' });
+    expect(getTicket(store, t.id).agentBackend).toBe('host');
+  });
+
+  it('create submit refuses a backend the core cannot use', async () => {
+    deps.manifest = {
+      ...MANIFEST,
+      remotes: { devbox: { host: 'vm', user: 'u', mode: 'direct', remoteDir: '/w' } },
+    };
+    const ctx = mkCtx(undefined);
+    const actions = buildTicketFormActions(deps)(ctx);
+    await actions.submit({
+      key: 'BAD-BACKEND', title: 'a', description: '', repos: [], approach: null, agent: null, model: null,
+      ticketType: null, createInProvider: false, agentProvider: 'antigravity', agentBackend: 'ssh:devbox',
+    });
+    expect(listTickets(store)).toHaveLength(0);
+    expect(ctx.posted).toContainEqual(
+      expect.objectContaining({ type: 'error', message: expect.stringMatching(/not usable for antigravity/) }),
+    );
   });
 
   it('picking an explicit core clears the ticket preset', () => {

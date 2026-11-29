@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LAUNCH_FAILURE_FILE, sandboxLaunchFailureOptions, type SandboxLaunchFailureInput } from './sandboxLaunchFailureOps.js';
+import { LAUNCH_FAILURE_FILE, sandboxLaunchFailureApplies, sandboxLaunchFailureOptions, type SandboxLaunchFailureInput } from './sandboxLaunchFailureOps.js';
 import { DOCKER_MEMORY_HELP_TEXT } from './sandboxSetupOp.js';
 
 let root: string | undefined;
@@ -370,5 +370,26 @@ describe('the OOM and transport verdicts fit only their runners and codes (D826)
     const { notified, opts } = setup();
     opts.onSandboxLaunchFailed({ runner: 'ssh', exitCode: 255, tail: '' });
     expect(notified[0]).toBe('The agent of T704 did not start: ssh transport failed (the remote, exit 255). Retry, or set agentBackends.claude=host.');
+  });
+});
+
+describe('sandboxLaunchFailureApplies (T1417)', () => {
+  const devbox = { host: 'vm', user: 'karst', mode: 'direct' as const, remoteDir: '/srv/karst' };
+
+  it('applies to a ticket-only sandbox: an override the core can use is not host', () => {
+    expect(sandboxLaunchFailureApplies({ backends: undefined, remotes: { devbox }, core: 'claude', override: 'ssh:devbox' })).toBe(true);
+    expect(sandboxLaunchFailureApplies({ backends: undefined, remotes: {}, core: 'claude', override: 'sbx' })).toBe(true);
+  });
+
+  it('applies to the project entry when the ticket has no override', () => {
+    expect(sandboxLaunchFailureApplies({ backends: { claude: 'sbx' }, remotes: undefined, core: 'claude', override: null })).toBe(true);
+    expect(sandboxLaunchFailureApplies({ backends: { claude: 'host' }, remotes: undefined, core: 'claude', override: null })).toBe(false);
+    expect(sandboxLaunchFailureApplies({ backends: undefined, remotes: undefined, core: 'claude', override: undefined })).toBe(false);
+  });
+
+  it('gives NO sandbox failure options for an unusable override (a removed remote)', () => {
+    expect(sandboxLaunchFailureApplies({ backends: undefined, remotes: {}, core: 'claude', override: 'ssh:gone' })).toBe(false);
+    // even when the project entry is a sandbox: the override wins and fails closed to the host
+    expect(sandboxLaunchFailureApplies({ backends: { claude: 'sbx' }, remotes: {}, core: 'claude', override: 'ssh:gone' })).toBe(false);
   });
 });

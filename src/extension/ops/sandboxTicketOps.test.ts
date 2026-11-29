@@ -9,7 +9,7 @@ import { sbxName } from '../../agent/sbx/sbxName.js';
 import { startSandboxService } from '../../agent/sandboxServices.js';
 import type { Manifest } from '../../manifest/types.js';
 import { openStore } from '../../store/db.js';
-import { createTicket } from '../../store/tickets.js';
+import { createTicket, updateTicketFields } from '../../store/tickets.js';
 import type { TicketPlacement } from '../../store/placement.js';
 import {
   reattachTicketSandbox, resolveTicketSandbox, ticketGateProcess, ticketKillContextOf, ticketSandboxContext, ticketSandboxRunner, type TicketSandboxDeps,
@@ -1448,5 +1448,125 @@ describe('ssh reattach re-opens the tunnels, only in the controlling window (D82
     expect(t.registry.list().map((h) => h.key).sort()).toEqual([`${NAME.replace('-7-', '-8-')}:L:4200`, 'devbox:R:5432'].sort());
     expect(store.db.prepare('SELECT status FROM servers').get()).toEqual({ status: 'stopped' });
     expect(ssh.calls.some((c) => (c.args.at(-1) ?? '').includes('# karst-ssh-svc-stop'))).toBe(true);
+  });
+});
+
+describe('a ticket-only backend override (T1417)', () => {
+  it('ticketSandboxRunner uses the override when no placement is recorded', () => {
+    const sbx = deps({ backends: () => ({}), coreOf: () => 'claude', ticketOverride: () => 'sbx' });
+    expect(ticketSandboxRunner(sbx, 7)).toMatchObject({ sandboxName: SBX, runner: { kind: 'sbx' } });
+    expect(ticketSandboxRunner(deps({ backends: () => ({}), coreOf: () => 'claude' }), 7)).toBeUndefined();
+    expect(ticketSandboxRunner(deps({ backends: () => ({}), coreOf: () => 'claude', ticketOverride: () => 'host' }), 7)).toBeUndefined();
+  });
+
+  it('ticketSandboxRunner builds the ssh runner from a ticket-only ssh override, never the host', () => {
+    const d = deps({ backends: () => ({}), coreOf: () => 'claude', ticketOverride: () => 'ssh:devbox', sshRunner: fakeSshRunnerDeps(fakeSshProcess()) });
+    const expected = fakeSshPlacement(7, 'claude');
+    expect(ticketSandboxRunner(d, 7)).toMatchObject({ runner: { kind: 'ssh' }, sandboxName: expected.sandboxName });
+    // With no ssh deps it refuses with the reason: it never falls back to a host gate.
+    expect(ticketSandboxRunner(deps({ backends: () => ({}), coreOf: () => 'claude', ticketOverride: () => 'ssh:devbox' }), 7)).toMatchObject({
+      runner: { kind: 'ssh' }, sandboxName: '',
+    });
+  });
+
+  it('ticketKillContextOf reads a ticket-only docker override, and the remote daemon for a ticket-only ssh docker override', () => {
+    expect(ticketKillContextOf(deps({ backends: () => ({}), coreOf: () => 'opencode', ticketOverride: () => 'docker', dockerProc: fakeDockerProcess() }), 7)).toBeTypeOf('function');
+    expect(ticketKillContextOf(deps({ backends: () => ({}), coreOf: () => 'claude', ticketOverride: () => 'sbx' }), 7)).toBeUndefined();
+    const ssh = fakeSshDockerRunnerDeps(fakeSshProcess({ '# karst-ssh-docker-user': { stdout: '1000\n1000\n' } }));
+    expect(ticketKillContextOf(deps({ backends: () => ({}), coreOf: () => 'opencode', ticketOverride: () => 'ssh:devbox', sshRunner: ssh }), 7)).toBeTypeOf('function');
+  });
+
+  it('a ticket-only sandbox is reattached: the project has no agentBackends map', async () => {
+    vi.useFakeTimers();
+    try {
+      const { scheduleSandboxReattach } = await import('./sandboxTicketOps.js');
+      const store = openStore(':memory:');
+      createTicket(store, { key: 'T-7', title: 't' });
+      updateTicketFields(store, 1, { agentBackend: 'sbx' });
+      const manifest = { repositories: {} } as unknown as Manifest;
+      const proc = fakeSbxProcess({ 'sbx ls': { stdout: `SANDBOX\n${sbxName({ projectRoot: '/p', ticketId: 1, core: 'claude' })}\n` } });
+      const onError = vi.fn();
+      expect(scheduleSandboxReattach(deps({ proc, coreOf: () => 'claude' }), store, manifest, 1, () => Promise.resolve(true), onError, 100)).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(proc.calls[0]!.args).toEqual(['ls', '--json']);
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the default inventory counts a ticket-only selection', async () => {
+    const { createTicketSandboxBindings } = await import('./sandboxTicketOps.js');
+    const store = openStore(':memory:');
+    createTicket(store, { key: 'T-7', title: 't' });
+    updateTicketFields(store, 1, { agentBackend: 'sbx' });
+    const proc = fakeSbxProcess({ 'sbx ls': { code: 127, stderr: 'spawn sbx ENOENT' } });
+    const docker = Object.assign(fakeSbxProcess({ 'docker ps': { stdout: '' } }), { pipe: vi.fn() });
+    const b = createTicketSandboxBindings({
+      ...deps({ backends: () => ({}), coreOf: () => 'claude', proc, dockerProc: docker }),
+      store, manifest: () => ({ repositories: {} }) as unknown as Manifest, onError: vi.fn(), bridgeRoot: () => undefined,
+    });
+    await expect(b.deps.inventory!(1)).rejects.toThrow(/^sbx ls/);
+  });
+
+  it('the default inventory counts the remote of a ticket-only ssh override', async () => {
+    const { createTicketSandboxBindings } = await import('./sandboxTicketOps.js');
+    const store = openStore(':memory:');
+    createTicket(store, { key: 'T-7', title: 't' });
+    updateTicketFields(store, 1, { agentBackend: 'ssh:devbox' });
+    const ssh = fakeSshProcess({ 'karst-ssh-inventory': { code: 1, stderr: 'boom' } });
+    const proc = fakeSbxProcess({ 'sbx ls': { stdout: 'NAME\n' } });
+    const docker = Object.assign(fakeSbxProcess({ 'docker ps': { stdout: '' } }), { pipe: vi.fn() });
+    const b = createTicketSandboxBindings({
+      ...deps({ backends: () => ({}), coreOf: () => 'claude', proc, dockerProc: docker, sshRunner: fakeSshRunnerDeps(ssh) }),
+      store, manifest: () => ({ repositories: {} }) as unknown as Manifest, onError: vi.fn(), bridgeRoot: () => undefined,
+    });
+    await expect(b.deps.inventory!(1)).rejects.toThrow(/ssh devbox: listing failed/);
+  });
+});
+
+describe('a ticket-only ssh override: refusals, listing match and scoping (T1417)', () => {
+  const sshOver = (over: Partial<TicketSandboxDeps> = {}): TicketSandboxDeps =>
+    deps({ backends: () => ({}), coreOf: () => 'claude', ticketOverride: () => 'ssh:devbox', ...over });
+  const refusal = async (d: TicketSandboxDeps, id = 7, core?: string | null): Promise<unknown> =>
+    ticketSandboxRunner(d, id, core)!.runner.runGate!('true', [], '/wt');
+
+  it('each reason a ticket-only ssh runner cannot be built refuses with its own message', async () => {
+    const ssh = fakeSshRunnerDeps(fakeSshProcess());
+    expect(await refusal(sshOver())).toMatchObject({ kind: 'spawnFailed', message: SSH_DEPS_MISSING });
+    expect(await refusal(sshOver({ sshRunner: ssh, coreOf: () => 'agy' }))).toMatchObject({ kind: 'spawnFailed', message: 'agy: ssh backend unsupported' });
+    expect(await refusal(sshOver({ sshRunner: ssh }), 7, '')).toMatchObject({ kind: 'spawnFailed', message: 'no core: ssh backend unsupported' });
+    expect(await refusal(sshOver({ sshRunner: { ...ssh, installId: () => undefined } }))).toMatchObject({ kind: 'spawnFailed', message: 'ssh: the karst install id is not available' });
+    // A ticket id that cannot name a workspace refuses too, never throws.
+    expect(await refusal(sshOver({ sshRunner: ssh }), 0)).toMatchObject({ kind: 'spawnFailed', message: 'ssh: the karst install id is not available' });
+  });
+
+  it('the listing proves a ticket-only ssh workspace through its own remote and name', async () => {
+    const name = fakeSshPlacement(7).sandboxName!.slice('devbox/'.length);
+    const listed = { runner: 'ssh' as const, name, ticketId: 7, core: 'claude', state: 'running' as const, remote: 'devbox' };
+    const d = sshOver({ sshRunner: fakeSshRunnerDeps(fakeSshProcess()), inventory: async () => [listed] });
+    expect((await resolveTicketSandbox(d, 7)).listed).toEqual(listed);
+    // No core to derive the workspace name from: the ssh item is never picked.
+    expect((await resolveTicketSandbox({ ...d, coreOf: () => null }, 7)).listed).toBeUndefined();
+    // A non-ssh override names no remote.
+    expect((await resolveTicketSandbox({ ...d, ticketOverride: () => 'sbx' }, 7)).listed).toBeUndefined();
+  });
+
+  it('a reattach reads only its own project, and an unknown ticket reads every open override', async () => {
+    vi.useFakeTimers();
+    try {
+      const { scheduleSandboxReattach } = await import('./sandboxTicketOps.js');
+      const store = openStore(':memory:');
+      createTicket(store, { key: 'T-1', title: 'one', projectId: 1 });
+      createTicket(store, { key: 'T-2', title: 'two', projectId: 2 });
+      updateTicketFields(store, 2, { agentBackend: 'sbx' });
+      const manifest = { repositories: {} } as unknown as Manifest;
+      const run = (id: number): boolean => scheduleSandboxReattach(deps({ proc: fakeSbxProcess() }), store, manifest, id, () => Promise.resolve(true), vi.fn(), 100);
+      expect(run(1)).toBe(false);
+      expect(run(2)).toBe(true);
+      expect(run(99)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

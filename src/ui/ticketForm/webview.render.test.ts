@@ -389,13 +389,34 @@ describe('ticket form — reopen shows stored intent and code pointers', () => {
   });
 });
 
-describe('ticket form — sandbox backend opt-out', () => {
+describe('ticket form — per-ticket sandbox backend', () => {
   const picker = (v: RenderHandle) => v.query<HTMLElement>('#backendPicker')!;
   const select = (v: RenderHandle) => v.query<HTMLSelectElement>('#backendSelect')!;
+  const note = (v: RenderHandle) => v.query<HTMLElement>('#backendNote')!;
   const inherit = (v: RenderHandle) => select(v).options[0]!.textContent;
+  const optionValues = (v: RenderHandle) => [...select(v).options].map((o) => o.value);
   const MAP = { codex: 'sbx', opencode: 'docker' };
+  const REMOTES = [
+    { name: 'devbox', mode: 'direct' },
+    { name: 'dock', mode: 'docker' },
+  ];
+  const ALLOWED = {
+    claude: ['host', 'sbx', 'ssh:devbox'],
+    codex: ['host', 'sbx', 'ssh:devbox'],
+    opencode: ['host', 'docker', 'ssh:devbox', 'ssh:dock'],
+    agy: ['host', 'docker'],
+    antigravity: ['host', 'docker'],
+  };
   const st = (over: Record<string, unknown> = {}) =>
-    baseState({ agentBackends: MAP, presetCores: {}, defaultAgentProvider: 'claude', agentProviders: ['claude', 'codex', 'opencode'], ...over });
+    baseState({
+      agentBackends: MAP,
+      remotes: REMOTES,
+      allowedBackends: ALLOWED,
+      presetCores: {},
+      defaultAgentProvider: 'claude',
+      agentProviders: ['claude', 'codex', 'opencode', 'antigravity'],
+      ...over,
+    });
   const pickCore = (v: RenderHandle, core: string) => {
     v.click('[data-ap-trigger="core"]');
     v.click(`[data-ap-core="${core}"]`);
@@ -405,7 +426,7 @@ describe('ticket form — sandbox backend opt-out', () => {
     const v = open(st({ mode: 'edit' }));
     expect(picker(v).classList.contains('hidden')).toBe(false);
     expect(inherit(v)).toBe('Inherit (project: host)');
-    expect([...select(v).options].map((o) => o.value)).toEqual(['', 'host']);
+    expect(optionValues(v)).toEqual(['', 'host', 'sbx', 'ssh:devbox']);
     expect(select(v).value).toBe('');
   });
 
@@ -427,6 +448,26 @@ describe('ticket form — sandbox backend opt-out', () => {
     expect(inherit(v)).toBe('Inherit (project: docker)');
   });
 
+  it('labels each allowed opt-in for the effective core, prompted or sandboxed', () => {
+    const v = open(st({ mode: 'edit' }));
+    const labels = [...select(v).options].map((o) => o.textContent);
+    expect(labels).toEqual([
+      'Inherit (project: host)',
+      'Host (no sandbox, prompted)',
+      'sbx (sandboxed)',
+      'ssh: devbox (prompted)',
+    ]);
+    pickCore(v, 'opencode');
+    expect(optionValues(v)).toEqual(['', 'host', 'docker', 'ssh:devbox', 'ssh:dock']);
+    expect([...select(v).options].map((o) => o.textContent)).toEqual([
+      'Inherit (project: docker)',
+      'Host (no sandbox, prompted)',
+      'docker (sandboxed)',
+      'ssh: devbox (prompted)',
+      'ssh: dock (sandboxed)',
+    ]);
+  });
+
   it('updates the label on a live core pick in create mode with no state push', () => {
     const v = open(st({ mode: 'create' }));
     expect(inherit(v)).toBe('Inherit (project: host)');
@@ -443,10 +484,25 @@ describe('ticket form — sandbox backend opt-out', () => {
     expect(v.posted.some((m) => (m as { type: string }).type === 'set-backend')).toBe(false);
   });
 
-  it('is hidden when no core selects a sandbox', () => {
+  it('stores the full create-mode value in the save payload', () => {
+    const v = open(st({ mode: 'create', title: 'Pick a remote' }));
+    select(v).value = 'ssh:devbox';
+    select(v).dispatchEvent(new Event('change', { bubbles: true }));
+    v.click('#saveBtn');
+    const save = [...v.posted].reverse().find((m) => (m as { type: string }).type === 'save') as Record<string, unknown>;
+    expect(save.agentBackend).toBe('ssh:devbox');
+  });
+
+  it('is hidden when no core selects a sandbox and no remote is declared', () => {
     expect(picker(open(baseState({ mode: 'create', agentBackends: {} }))).classList.contains('hidden')).toBe(true);
     h?.close();
     expect(picker(open(baseState({ mode: 'edit', agentBackends: {} }))).classList.contains('hidden')).toBe(true);
+  });
+
+  it('shows when a remote is declared even if every core is on host', () => {
+    const v = open(baseState({ mode: 'edit', agentBackends: {}, remotes: [{ name: 'devbox', mode: 'direct' }], allowedBackends: { claude: ['host', 'ssh:devbox'] } }));
+    expect(picker(v).classList.contains('hidden')).toBe(false);
+    expect(optionValues(v)).toEqual(['', 'host', 'ssh:devbox']);
   });
 
   it('stays visible with host selected for an opt-out on an empty map', () => {
@@ -459,11 +515,27 @@ describe('ticket form — sandbox backend opt-out', () => {
     expect(select(open(st({ mode: 'edit', sessionOpen: true }))).disabled).toBe(true);
   });
 
+  it('disables the select with the lock text while a sandbox exists', () => {
+    const v = open(st({ mode: 'edit', backendLocked: 'Remove the sandbox first (dashboard → Remove)' }));
+    expect(select(v).disabled).toBe(true);
+    expect(note(v).classList.contains('hidden')).toBe(false);
+    expect(note(v).textContent).toBe('Remove the sandbox first (dashboard → Remove)');
+    expect(select(v).getAttribute('aria-describedby')).toBe('backendNote');
+  });
+
+  it('keeps an override the new core cannot use selected and shows the warning', () => {
+    const v = open(st({ mode: 'edit', selectedBackend: 'ssh:devbox' }));
+    pickCore(v, 'antigravity');
+    expect(select(v).value).toBe('ssh:devbox');
+    expect(note(v).textContent).toBe('ssh:devbox is not available for antigravity; the ticket will run on the host');
+    expect(select(v).disabled).toBe(false);
+  });
+
   it('posts set-backend on change', () => {
     const v = open(st({ mode: 'edit', selectedBackend: null }));
-    select(v).value = 'host';
+    select(v).value = 'ssh:devbox';
     select(v).dispatchEvent(new Event('change', { bubbles: true }));
-    expect(v.posted).toContainEqual(expect.objectContaining({ type: 'set-backend', id: 'host' }));
+    expect(v.posted).toContainEqual(expect.objectContaining({ type: 'set-backend', id: 'ssh:devbox' }));
   });
 });
 

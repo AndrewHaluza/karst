@@ -50,6 +50,12 @@ import type { AnalyzeServiceInput } from '../../workflow/classify/analyze.js';
 import { runAnalysis, type RunAnalysisResult } from '../../workflow/classify/runAnalysis.js';
 import { codePointersEnabled } from '../../manifest/validate/analysis.js';
 import { UsageLimitError } from '../../agent/cliFailure.js';
+import { type TicketBackend } from '../../agent/backendChoices.js';
+import { ticketBackendProblem } from '../../agent/effectiveBackend.js';
+import { resolvePresetDefaults } from '../../agent/agentPresets.js';
+import { isKnownProvider } from '../../agent/registry.js';
+import { getPlacement } from '../../store/placement.js';
+import { BACKEND_SANDBOX_LOCK, BACKEND_SESSION_LOCK } from './state.js';
 import { askCarry, type CarryPickDeps } from '../../workflow/carriedPick.js';
 import { labelForProvider } from '../../model/inside/agent.js';
 import type { TicketFormActions, TicketDraftFields, FormDraft } from './messages.js';
@@ -269,6 +275,14 @@ export interface TicketFormActionsDeps {
    * module only WARMS it (see `setRepos`), never reads it back for state.
    */
   branchCandidatesCache?: Map<string, string[]>;
+  /**
+   * Whether a sandbox still exists for a ticket (T1417). The backend select is
+   * locked while it does; a rejected probe fails closed (locked). Absent →
+   * a recorded non-host placement counts as locked.
+   */
+  hasSandbox?: (ticketId: number) => Promise<boolean>;
+  /** Whether an interactive session is open for the ticket (the pre-existing backend lock). */
+  isSessionOpen?: (ticketId: number) => boolean;
 }
 
 /** The slice of the form deps the relation write-back needs (also used by sub-task sync). */
@@ -450,6 +464,21 @@ function resolveDraftKey(
 }
 
 /**
+ * Why the ticket's backend cannot change now, or `null` (T1417): a recorded
+ * non-host placement whose probe is not proven absent (a rejected or missing
+ * probe locks), then an open session.
+ */
+async function backendChangeLock(deps: TicketFormActionsDeps, ticketId: number): Promise<string | null> {
+  const placement = getPlacement(deps.store, ticketId);
+  if (placement !== null && placement.backend !== 'host') {
+    const probe = deps.hasSandbox;
+    const present = probe === undefined ? true : await probe(ticketId).catch(() => true);
+    if (present) return BACKEND_SANDBOX_LOCK;
+  }
+  return deps.isSessionOpen?.(ticketId) === true ? BACKEND_SESSION_LOCK : null;
+}
+
+/**
  * Create-or-update the ticket from the ticket form's draft fields, and persist the
  * repo/approach/agent/model selection — the part `submit` and `save` share.
  * Binds a create-mode panel to the new ticket. Does NOT touch startTicket;
@@ -472,6 +501,26 @@ async function persistDraft(
   // an existing (edit-mode) ticket completely untouched rather than partially
   // overwritten, and creates nothing in create mode.
   assertSharedRepoBaseOverrides(deps.manifest, input.baseRefs ?? {});
+  // A submitted backend override must be usable by the core this ticket will
+  // run (T1417). A value the core cannot use is refused here, before anything is
+  // written, so a crafted or stale page cannot store a dead `ssh:` value.
+  if (input.agentBackend !== undefined && input.agentBackend !== '') {
+    const core = resolvePresetDefaults(deps.manifest, 'implementation', {
+      explicitProvider: typeof input.agentProvider === 'string' && isKnownProvider(input.agentProvider) ? input.agentProvider : undefined,
+      ticketPreset: input.agentPreset ?? undefined,
+    }).provider;
+    const problem = ticketBackendProblem(core, input.agentBackend, deps.manifest.remotes);
+    if (problem !== null) throw new Error(problem);
+  }
+  // A bound ticket's Save/Submit re-sends the select's value: a CHANGED value obeys the
+  // same sandbox/session lock as `setBackend`, so a stale page cannot move the work.
+  if (ctx.ticketId !== undefined && input.agentBackend !== undefined) {
+    const stored = getTicket(deps.store, ctx.ticketId).agentBackend ?? '';
+    if (input.agentBackend !== stored) {
+      const lock = await backendChangeLock(deps, ctx.ticketId);
+      if (lock !== null) throw new Error(lock);
+    }
+  }
   // The key is optional on the webview's manual-entry path (§ manual ticket
   // creation): a blank key means "derive one from the title now" (the webview
   // previews the same derivation while you type, so this is normally a no-op
@@ -1340,12 +1389,44 @@ export function buildTicketFormActions(
       ctx.pushState();
     },
 
-    setBackend(id: 'host' | ''): void {
-      // The store writer throws on anything but 'host' / '' — a ticket can never
-      // opt INTO a backend (arch:AC-32).
+    setBackend(id: TicketBackend | ''): void | Promise<void> {
       if (ctx.ticketId === undefined) return;
-      updateTicketFields(deps.store, ctx.ticketId, { agentBackend: id });
-      ctx.pushState();
+      const ticketId = ctx.ticketId;
+      // A live sandbox/remote workspace owns the placement; moving the work
+      // between machines silently is forbidden. A rejected probe is locked.
+      const placement = getPlacement(deps.store, ticketId);
+      const apply = (present: boolean): void => {
+        if (present) {
+          ctx.post({ type: 'error', message: BACKEND_SANDBOX_LOCK });
+          ctx.pushState();
+          return;
+        }
+        if (deps.isSessionOpen?.(ticketId) === true) {
+          ctx.post({ type: 'error', message: BACKEND_SESSION_LOCK });
+          ctx.pushState();
+          return;
+        }
+        if (id !== '') {
+          const ticket = getTicket(deps.store, ticketId);
+          const core = resolvePresetDefaults(deps.manifest, 'implementation', {
+            explicitProvider: ticket.agentProvider ?? undefined,
+            ticketPreset: ticket.agentPreset ?? undefined,
+          }).provider;
+          const problem = ticketBackendProblem(core, id, deps.manifest.remotes);
+          if (problem !== null) {
+            ctx.post({ type: 'error', message: problem });
+            ctx.pushState();
+            return;
+          }
+        }
+        updateTicketFields(deps.store, ticketId, { agentBackend: id });
+        ctx.pushState();
+      };
+      if (placement !== null && placement.backend !== 'host') {
+        const probe = deps.hasSandbox;
+        return (probe === undefined ? Promise.resolve(true) : probe(ticketId).catch(() => true)).then(apply);
+      }
+      apply(false);
     },
 
     setType(id: string): void {

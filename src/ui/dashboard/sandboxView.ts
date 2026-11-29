@@ -1,5 +1,6 @@
 import type { AgentBackend, RemoteDef, RemoteMode } from '../../manifest/types.js';
-import { isSshBackend, parseSshBackend } from '../../agent/backendChoices.js';
+import { isSshBackend, parseSshBackend, type TicketBackend } from '../../agent/backendChoices.js';
+import { ticketBackendProblem } from '../../agent/effectiveBackend.js';
 import { DOCKER_CORES, SBX_CORES, SSH_CORES, SSH_DOCKER_CORES } from '../../agent/sandboxCores.js';
 import type { TicketPlacement } from '../../store/placement.js';
 
@@ -27,7 +28,7 @@ export interface DashboardSandboxView {
 
 export interface SandboxViewInput {
   readonly project?: AgentBackend | 'ssh' | undefined;
-  readonly ticketOverride: 'host' | null | undefined;
+  readonly ticketOverride: TicketBackend | null | undefined;
   readonly core: string;
   /** The last refused sync was a host rewrite (rebase/amend). */
   readonly rewritten?: boolean;
@@ -35,7 +36,7 @@ export interface SandboxViewInput {
   readonly agentSandbox?: boolean;
   /** The recorded placement (D245/T772). When present, backend and core come from it. */
   readonly placement?: TicketPlacement | null;
-  /** The declared `remotes`: an ssh value names one, and its `mode` picks the network profile (D825). */
+  /** The declared `remotes`: an ssh value names one, its `mode` picks the network profile (D825), and a per-ticket `ssh:<remote>` override is usable only for a declared remote (T1417). */
   readonly remotes?: Readonly<Record<string, RemoteDef>> | undefined;
   /** The host's cached shell probe; absent = no sandbox to open a shell in. */
   readonly shell?: { readonly available: boolean; readonly why: string | null } | undefined;
@@ -117,7 +118,15 @@ export function buildSandboxView(input: SandboxViewInput): DashboardSandboxView 
     };
   }
 
-  const { project } = input;
+  // A usable ticket override substitutes the project entry (T1417): the select can pick any backend
+  // the core can use. An unusable override (a removed remote, a core that cannot ssh) shows the
+  // launch's fail-closed prompted host run with its refusal text (`effectiveTicketBackend`, arch:AC-31).
+  const override = input.ticketOverride;
+  if (override !== null && override !== undefined && override !== 'host') {
+    const problem = ticketBackendProblem(input.core, override, input.remotes);
+    if (problem !== null) return onHost(false, problem);
+  }
+  const project = override === null || override === undefined || override === 'host' ? input.project : override;
   if (project === undefined || project === 'host') return onHost(false);
   // An opted-out ticket may still hold a sandbox from before, so its actions stay.
   if (input.ticketOverride === 'host') return onHost(true, 'ticket opted out of the sandbox backend');
