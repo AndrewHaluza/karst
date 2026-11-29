@@ -1687,6 +1687,13 @@ describe('CodexAdapter headless execution', () => {
     expect(args[idx + 1]).toBe('mcp_servers={}');
   });
 
+  it('adds no disable override when the config defines no MCP server', async () => {
+    const spawn = vi.fn(fakeSpawn({ stdout: okJsonl, exitCode: 0 }));
+    await new CodexAdapter(spawn).runHeadless({ cwd: '/wt', prompt: '- inspect' });
+    const args = execSpawn(spawn).args;
+    expect(args.filter((arg) => arg.startsWith('mcp_servers'))).toEqual(['mcp_servers={}']);
+  });
+
   it('does not probe the MCP config when the run was already aborted', async () => {
     const spawn = vi.fn(fakeSpawn({ stdout: okJsonl, exitCode: 0 }));
     const controller = new AbortController();
@@ -1711,12 +1718,14 @@ describe('CodexAdapter headless execution', () => {
     await new CodexAdapter(spawn).runHeadless({ cwd: '/wt', prompt: '- inspect' });
     const args = execSpawn(spawn).args;
     const configs = args.flatMap((arg, i) => (args[i - 1] === '--config' ? [arg] : []));
-    expect(configs.slice(0, 3)).toEqual([
+    expect(configs.slice(0, 2)).toEqual([
       'mcp_servers={}',
-      'mcp_servers.userone.enabled=false',
-      // A name that is not a TOML bare key is a quoted key, never raw.
-      'mcp_servers."a.b".enabled=false',
+      // The names are on the VALUE side: codex splits the `-c` KEY at each `.`
+      // and ignores quotes, so `mcp_servers."a.b".enabled=false` makes a
+      // server named `"a` and codex-cli 0.166.0 refuses the config.
+      'mcp_servers={userone={enabled=false},"a.b"={enabled=false}}',
     ]);
+    expect(args.some((arg) => arg.startsWith('mcp_servers.'))).toBe(false);
   });
 
   it('reads the configured names with the same account, env and cwd as the run', async () => {
@@ -1746,7 +1755,16 @@ describe('CodexAdapter headless execution', () => {
     // CODEX_HOME would list a different config and disable the wrong servers.
     expect(list!.command).toBe('/opt/codex-work');
     expect(list!.command).toBe(exec.command);
-    expect(list!.args).toEqual(['--account-flag', 'mcp', 'list', '--json']);
+    // Plugins are off for the list only: a plugin server has no config entry,
+    // and an enabled=false override for it fails with "invalid transport".
+    expect(list!.args).toEqual([
+      '--account-flag',
+      '--config',
+      'features.plugins=false',
+      'mcp',
+      'list',
+      '--json',
+    ]);
     expect(list!.args.slice(0, 1)).toEqual(exec.args.slice(0, 1));
     expect(list!.cwd).toBe('/wt/a');
     expect(list!.cwd).toBe(exec.cwd);

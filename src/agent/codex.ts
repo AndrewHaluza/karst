@@ -230,6 +230,26 @@ const defaultSpawn: SpawnHeadless = (command, args, cwd, opts) =>
 
 export const CODEX_MCP_LIST_TIMEOUT_MS = 10_000;
 
+/**
+ * `features.plugins=false` keeps plugin-provided servers out of the list. A
+ * plugin server has no entry in the config `mcp_servers` table, so an
+ * `enabled=false` override for it creates a server with no transport, and
+ * codex-cli 0.166.0 refuses the whole config ("invalid transport").
+ */
+const CODEX_MCP_LIST_ARGS = ['--config', 'features.plugins=false', 'mcp', 'list', '--json'];
+
+/**
+ * One `mcp_servers={<name>={enabled=false},...}` override for all names. The
+ * names are on the VALUE side, where codex reads TOML quoted keys. On the KEY
+ * side codex splits at each `.` and ignores quotes, so
+ * `mcp_servers."a.b".enabled=false` makes a server named `"a` and codex-cli
+ * 0.166.0 refuses the config. Returns undefined for an empty list.
+ */
+export function codexMcpDisableOverride(names: readonly string[]): string | undefined {
+  if (names.length === 0) return undefined;
+  return `mcp_servers={${names.map((name) => `${tomlKey(name)}={enabled=false}`).join(',')}}`;
+}
+
 type ConfiguredMcpNames = { names: string[] } | { reason: string };
 
 function diagnostic(text: string): string {
@@ -244,7 +264,7 @@ function diagnostic(text: string): string {
  *
  * `-c` overrides are DEEP-MERGED into codex's config layers, so the
  * `mcp_servers={}` reset changes nothing on codex-cli 0.166.0; one
- * `mcp_servers.<name>.enabled=false` per configured server does. The list runs
+ * `enabled=false` per config-defined server does (codexMcpDisableOverride). The list runs
  * with the SAME account (binary, args, account env), caller env and cwd as the
  * run, so `CODEX_HOME` and the project layer match exactly what the run reads.
  *
@@ -265,7 +285,7 @@ async function codexConfiguredMcpNames(
   };
   let result: HeadlessSpawnResult;
   try {
-    result = await spawn(acct.binary, [...acct.args, 'mcp', 'list', '--json'], cwd, {
+    result = await spawn(acct.binary, [...acct.args, ...CODEX_MCP_LIST_ARGS], cwd, {
       ...accountSpawnEnv(acct),
       timeoutMs: CODEX_MCP_LIST_TIMEOUT_MS,
       onDebug: debug,
@@ -830,8 +850,11 @@ export class CodexAdapter implements AgentAdapter {
     // `--model` and, on an effort, `model_reasoning_effort`). This empty inline
     // table is kept for older CLIs, but it is MERGED into the config layers, not
     // a replacement: on codex-cli 0.166.0 it changes nothing. Isolation is one
-    // `mcp_servers.<name>.enabled=false` per server the operator's config
-    // defines, read from `codex mcp list --json` under the same account.
+    // `enabled=false` per server the operator's config defines, read from
+    // `codex mcp list --json` under the same account (see
+    // codexMcpDisableOverride). Plugin-provided servers are not disabled: an
+    // override for them is refused, and to turn off plugins also removes
+    // plugin skills.
     args.push('--config', 'mcp_servers={}');
     // A Stop that already landed has nothing to isolate: skip the extra spawn
     // (and its warning) and let the run's own abort path answer.
@@ -844,12 +867,11 @@ export class CodexAdapter implements AgentAdapter {
         opts.debug,
       );
       if ('names' in configured) {
-        // Every configured server is disabled. A server the RUN itself
+        // Every config-defined server is disabled. A server the RUN itself
         // registers (D842's pack servers) must be excluded here before it is
         // pushed, because disabling it would silently drop it from the run.
-        for (const name of configured.names) {
-          args.push('--config', `mcp_servers.${tomlKey(name)}.enabled=false`);
-        }
+        const disable = codexMcpDisableOverride(configured.names);
+        if (disable) args.push('--config', disable);
       } else {
         console.warn(`[agent:codex] headless MCP isolation incomplete: ${configured.reason}`);
       }
