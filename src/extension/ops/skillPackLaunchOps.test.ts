@@ -79,6 +79,34 @@ describe('launchSkillPacksForTicket', () => {
     ]);
   });
 
+  it('resolves the interactive launch: the pack server sees headless false', () => {
+    const server = vi.fn(() => ({ command: 'node', args: ['/fake/server.js'] }));
+    launchSkillPacksForTicket({
+      store,
+      ticketId: id,
+      projectId: null,
+      manifest: manifest(['implementation']),
+      mcpInLaunch: true,
+      registry: [fakePack({ server })],
+    });
+    expect(server).toHaveBeenCalledWith({ headless: false });
+  });
+
+  it('a store refusal with no warn callback does not throw', () => {
+    store.close();
+    expect(() =>
+      launchSkillPacksForTicket({
+        store,
+        ticketId: id,
+        projectId: null,
+        manifest: manifest(['implementation']),
+        mcpInLaunch: false,
+        registry: [fakePack()],
+      }),
+    ).not.toThrow();
+    store = openStore(':memory:');
+  });
+
   it('a store refusal does not fail the launch; it is reported through warn', () => {
     const warn = vi.fn();
     store.close();

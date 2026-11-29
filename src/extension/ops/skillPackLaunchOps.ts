@@ -41,7 +41,7 @@ export function launchSkillPacksForTicket(input: LaunchSkillPacksInput): LaunchS
     role: input.role ?? 'implementation',
     headless: false,
     mcpInLaunch: input.mcpInLaunch,
-    ...(input.registry !== undefined ? { registry: input.registry } : {}),
+    registry: input.registry,
   });
   for (const pack of packs.skipped) {
     try {
