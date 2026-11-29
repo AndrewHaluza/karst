@@ -84,6 +84,25 @@ describe('createForgetAvailability (D830 step 6, the dashboard)', () => {
     expect(h.onChange).not.toHaveBeenCalled();
   });
 
+  it('with no debug seam, a throw of the re-push is still contained (no unhandled rejection)', async () => {
+    const seen: unknown[] = [];
+    const onRejection = (err: unknown): void => { seen.push(err); };
+    process.on('unhandledRejection', onRejection);
+    try {
+      const h = harness(DOWN, { onChange: () => { throw new Error('push failed'); } });
+      h.reader.read(7);
+      await settle();
+      h.tick(FORGET_UNREACHABLE_MS);
+      h.reader.read(7);
+      await settle();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(h.memory.qualified.has(7)).toBe(true);
+      expect(seen).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+  });
+
   it('one probe at a time: a read during a probe starts no second one', async () => {
     const h = harness(DOWN);
     h.reader.read(7);
