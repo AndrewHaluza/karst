@@ -84,6 +84,14 @@ function seedWorktree(store: Store, ticketId: number, path: string): void {
     .run(ticketId, 'app', path);
 }
 
+/** The ticket's stored agent state, read back after a sweep. */
+function agentStateOf(store: Store, ticketId: number): string | null {
+  const row = store.db.prepare('SELECT agent_state FROM tickets WHERE id = ?').get(ticketId) as
+    | { agent_state: string | null }
+    | undefined;
+  return row?.agent_state ?? null;
+}
+
 // Verbatim usage-bearing step metadata from a real agy 1.1.12 DB (see
 // agyUsageWatch.test.ts). idx=3 reports input 9737 / output 288 / cache_read
 // 8110; idx=4 reports input 99 / output 4 / cache_read 0.
@@ -1183,5 +1191,237 @@ describe('createAgyWatchLoop', () => {
       deps.hookChannelRecorder,
       deps.debug,
     );
+  });
+
+  /**
+   * One agy terminal whose conversation the ticket already confirmed: a fixture
+   * conversation DB plus a summary run status, a seeded worktree, and a ticket
+   * row carrying the stored session identity and agent state a re-attach
+   * compares against.
+   */
+  function reattachSetup(opts: {
+    /** `null` = the row has no stored agent state. */
+    agentState: string | null;
+    summary: string;
+    /** `null` = the terminal exposes no launch id (an older launch). */
+    terminalLaunchId?: string | null;
+    storedLaunchId?: string | null;
+    storedSessionId?: string;
+    /** `true` = no conversation DB exists for the worktree yet. */
+    noConversation?: boolean;
+  }) {
+    dir = mkdtempSync(join(tmpdir(), 'karst-agy-watch-loop-'));
+    const worktreePath = join(dir, 'wt');
+    mkdirSync(worktreePath, { recursive: true });
+    const conversationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const dbPath = opts.noConversation ? null : fixtureDb(dir, conversationId, worktreePath, false);
+    if (!opts.noConversation) summaryFixture(dir, conversationId, opts.summary);
+    const store = openStore(':memory:');
+    const ticketId = Number(
+      store.db
+        .prepare(
+          'INSERT INTO tickets (key, session_id, session_launch_id, agent_state) VALUES (?, ?, ?, ?)',
+        )
+        .run(
+          'T-1',
+          opts.storedSessionId ?? conversationId,
+          opts.storedLaunchId === undefined ? 'L-1' : opts.storedLaunchId,
+          opts.agentState,
+        ).lastInsertRowid,
+    );
+    seedWorktree(store, ticketId, worktreePath);
+    const terminalLaunchId =
+      opts.terminalLaunchId === null ? undefined : (opts.terminalLaunchId ?? 'L-1');
+    const named: AgyTerminalNamed = {
+      ticketId,
+      ...(terminalLaunchId ? { launchId: terminalLaunchId } : {}),
+      identity: { provider: 'antigravity' },
+    };
+    const deps = baseDeps(store, {
+      listTerminals: () => [{}],
+      identifyTerminal: () => named,
+    });
+    const loop = createAgyWatchLoop(deps);
+    return {
+      store,
+      ticketId,
+      dbPath,
+      conversationId,
+      deps,
+      sweep: () => withHome(dir, () => loop.run()),
+    };
+  }
+
+  /** The lifecycle event names the loop dispatched for one ticket. */
+  function lifecycleNames(deps: ReturnType<typeof baseDeps>): Array<string | undefined> {
+    return deps.notifyHook.mock.calls.map(
+      (c) => (c[1] as { hook_event_name?: string }).hook_event_name,
+    );
+  }
+
+  it('re-attach: seeds the stored running state, dispatches one Stop and no SessionStart', () => {
+    const s = reattachSetup({ agentState: 'running', summary: 'CASCADE_RUN_STATUS_IDLE' });
+
+    s.sweep();
+
+    expect(lifecycleNames(s.deps)).toEqual(['Stop']);
+    expect(s.deps.notifyHook).toHaveBeenCalledWith(
+      s.ticketId,
+      expect.objectContaining({ hook_event_name: 'Stop', session_id: s.conversationId }),
+    );
+    expect(agentStateOf(s.store, s.ticketId)).not.toBe('running');
+    expect(s.deps.debug).toHaveBeenCalledWith(
+      `[agy] ticket ${s.ticketId}: re-attach of launch L-1, seeded idle=false from agent_state=running`,
+    );
+  });
+
+  it('re-attach: a stored idle state dispatches nothing, keeps the seed, and logs the re-attach once', () => {
+    const s = reattachSetup({ agentState: 'idle', summary: 'CASCADE_RUN_STATUS_IDLE' });
+
+    s.sweep();
+
+    expect(s.deps.notifyHook).not.toHaveBeenCalled();
+    expect(s.deps.agyWatchStates.get(s.ticketId)).toEqual({
+      dbPath: s.dbPath,
+      started: true,
+      awaiting: false,
+      idle: true,
+    });
+    expect(agentStateOf(s.store, s.ticketId)).toBe('idle');
+
+    s.sweep();
+
+    expect(s.deps.notifyHook).not.toHaveBeenCalled();
+    // The seed is stored before the tick, so the next sweep is not a re-attach.
+    expect(
+      s.deps.debug.mock.calls.filter((c) => String(c[0]).includes('re-attach of launch')),
+    ).toHaveLength(1);
+  });
+
+  it('re-attach: a stored waiting state keeps its amber state and dispatches no Stop', () => {
+    const s = reattachSetup({ agentState: 'waiting', summary: 'CASCADE_RUN_STATUS_IDLE' });
+
+    s.sweep();
+
+    expect(s.deps.notifyHook).not.toHaveBeenCalled();
+    expect(agentStateOf(s.store, s.ticketId)).toBe('waiting');
+  });
+
+  it('re-attach: a stored running state with a still-running conversation dispatches nothing', () => {
+    const s = reattachSetup({ agentState: 'running', summary: 'CASCADE_RUN_STATUS_RUNNING' });
+
+    s.sweep();
+
+    expect(s.deps.notifyHook).not.toHaveBeenCalled();
+    expect(agentStateOf(s.store, s.ticketId)).toBe('running');
+  });
+
+  it('a matching launch id with a different conversation is not a re-attach (SessionStart)', () => {
+    const s = reattachSetup({
+      agentState: 'idle',
+      summary: 'CASCADE_RUN_STATUS_IDLE',
+      storedSessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    });
+
+    s.sweep();
+
+    expect(lifecycleNames(s.deps)).toEqual(['SessionStart']);
+    expect(s.deps.notifyHook).toHaveBeenCalledWith(
+      s.ticketId,
+      expect.objectContaining({ hook_event_name: 'SessionStart', session_id: s.conversationId }),
+    );
+  });
+
+  it('a resume launch (a new launch id, the same conversation) still confirms with SessionStart', () => {
+    const s = reattachSetup({
+      agentState: 'idle',
+      summary: 'CASCADE_RUN_STATUS_IDLE',
+      storedLaunchId: 'L-OLD',
+      terminalLaunchId: 'L-NEW',
+    });
+
+    s.sweep();
+
+    expect(lifecycleNames(s.deps)).toEqual(['SessionStart']);
+    expect(s.deps.notifyHook).toHaveBeenCalledWith(
+      s.ticketId,
+      expect.objectContaining({ hook_event_name: 'SessionStart', launchId: 'L-NEW' }),
+    );
+  });
+
+  it("a terminal with no launch id keeps today's SessionStart path", () => {
+    const s = reattachSetup({
+      agentState: 'running',
+      summary: 'CASCADE_RUN_STATUS_IDLE',
+      terminalLaunchId: null,
+    });
+
+    s.sweep();
+
+    expect(lifecycleNames(s.deps)).toEqual(['SessionStart']);
+  });
+
+  it("a legacy row (no stored launch id) and a terminal with no launch id keep today's SessionStart path", () => {
+    const s = reattachSetup({
+      agentState: 'running',
+      summary: 'CASCADE_RUN_STATUS_IDLE',
+      storedLaunchId: null,
+      terminalLaunchId: null,
+    });
+
+    s.sweep();
+
+    expect(lifecycleNames(s.deps)[0]).toBe('SessionStart');
+    expect(
+      s.deps.debug.mock.calls.filter((c) => String(c[0]).includes('re-attach of launch')),
+    ).toHaveLength(0);
+  });
+
+  it('re-attach: a row with no stored agent state seeds idle and logs agent_state=none', () => {
+    const s = reattachSetup({ agentState: null, summary: 'CASCADE_RUN_STATUS_IDLE' });
+
+    s.sweep();
+
+    expect(s.deps.notifyHook).not.toHaveBeenCalled();
+    expect(s.deps.debug).toHaveBeenCalledWith(
+      `[agy] ticket ${s.ticketId}: re-attach of launch L-1, seeded idle=true from agent_state=none`,
+    );
+  });
+
+  it('a re-attach launch with no conversation yet is not seeded and dispatches nothing', () => {
+    const s = reattachSetup({
+      agentState: 'running',
+      summary: 'CASCADE_RUN_STATUS_IDLE',
+      noConversation: true,
+    });
+
+    s.sweep();
+
+    // A seed read of the missing conversation would throw into the sweep catch.
+    expect(s.deps.logError).not.toHaveBeenCalled();
+    expect(s.deps.notifyHook).not.toHaveBeenCalled();
+    expect(s.deps.agyWatchStates.has(s.ticketId)).toBe(false);
+    expect(
+      s.deps.debug.mock.calls.filter((c) => String(c[0]).includes('re-attach of launch')),
+    ).toHaveLength(0);
+  });
+
+  it('a ticket that already has a watch state is not seeded again', () => {
+    const s = reattachSetup({ agentState: 'idle', summary: 'CASCADE_RUN_STATUS_IDLE' });
+    // The loop already watches this conversation and saw it running.
+    s.deps.agyWatchStates.set(s.ticketId, {
+      dbPath: s.dbPath,
+      started: true,
+      awaiting: false,
+      idle: false,
+    });
+
+    s.sweep();
+
+    // The existing running state reads the idle summary as a running->idle edge.
+    expect(lifecycleNames(s.deps)).toEqual(['Stop']);
+    expect(
+      s.deps.debug.mock.calls.filter((c) => String(c[0]).includes('re-attach of launch')),
+    ).toHaveLength(0);
   });
 });

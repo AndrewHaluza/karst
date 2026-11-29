@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { openStore, type Store } from '../../store/db.js';
-import { createTicket, setStageCurrent } from '../../store/tickets.js';
+import { createTicket, setAgentState, setStageCurrent } from '../../store/tickets.js';
 import { setStage } from '../../store/stages.js';
 import { transition } from '../../workflow/machine.js';
 import { setMergeCheck } from '../../store/mergeChecks.js';
@@ -11,7 +11,7 @@ import {
   setAutopilotStopped, setCiRoundHeadSha, takeAutopilotAttempt,
 } from '../../store/autopilot.js';
 import type { AutopilotConfig } from '../../manifest/autopilot.js';
-import { allChecksAllowed, approveOneMore, autopilotTick, NO_CHANGE_BASE_MOVED_REASON, roundDied, stopAutopilot, type AutopilotDeps, type FixOutcome } from './autopilotOps.js';
+import { allChecksAllowed, approveOneMore, autopilotTick, NO_CHANGE_BASE_MOVED_REASON, resetBusyReasonLog, roundDied, stopAutopilot, type AutopilotDeps, type FixOutcome } from './autopilotOps.js';
 
 const NORMAL_BLOCK = 'blocked: the pull request for "r" has changes and is not merged yet.';
 const STALLED = 'auto-fix stopped: conflict round did not deliver';
@@ -59,6 +59,7 @@ function rig(over: Partial<AutopilotDeps> = {}, outcome: FixOutcome = { kind: 's
 const lines = (debug: ReturnType<typeof vi.fn>): string[] => debug.mock.calls.map((c) => String(c[0]));
 
 beforeEach(() => {
+  resetBusyReasonLog();
   store = openStore(':memory:');
   id = createTicket(store, { key: 'AP-1', title: 't' }).id;
   for (const from of ['scope', 'impl', 'uat', 'review'] as const) transition(store, id, from, { kind: 'passed' });
@@ -464,6 +465,41 @@ describe('base-moved round text and budgets', () => {
     const r = rig({ isDraining: () => true });
     expect(await autopilotTick(r.deps)).toEqual({ kind: 'busy' });
     expect(lines(r.debug)).toContain('[ship] autopilot ticket AP-1: no round, the host drains for a reload');
+  });
+
+  it('logs the running session once, and again after a tick that passes the guard', async () => {
+    setAgentState(store, id, 'running');
+    const r = rig();
+    const busyLines = (): string[] =>
+      lines(r.debug).filter((l) => l === '[ship] autopilot ticket AP-1: no round, the agent session runs');
+
+    expect(await autopilotTick(r.deps)).toEqual({ kind: 'busy' });
+    expect(await autopilotTick(r.deps)).toEqual({ kind: 'busy' });
+    expect(busyLines()).toHaveLength(1);
+
+    // The turn ends: a tick passes the guard and clears the logged reason.
+    setAgentState(store, id, 'idle');
+    await autopilotTick(r.deps);
+    expect(busyLines()).toHaveLength(1);
+
+    // A new turn: the same reason is logged again, and the map holds one key.
+    setAgentState(store, id, 'running');
+    expect(await autopilotTick(r.deps)).toEqual({ kind: 'busy' });
+    expect(busyLines()).toHaveLength(2);
+  });
+
+  it('resetBusyReasonLog forgets the logged reason, so the same busy line is logged again', async () => {
+    setAgentState(store, id, 'running');
+    const r = rig();
+    const busyLines = (): string[] =>
+      lines(r.debug).filter((l) => l === '[ship] autopilot ticket AP-1: no round, the agent session runs');
+
+    expect(await autopilotTick(r.deps)).toEqual({ kind: 'busy' });
+    expect(busyLines()).toHaveLength(1);
+
+    resetBusyReasonLog();
+    expect(await autopilotTick(r.deps)).toEqual({ kind: 'busy' });
+    expect(busyLines()).toHaveLength(2);
   });
 });
 
