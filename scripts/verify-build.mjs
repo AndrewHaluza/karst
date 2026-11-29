@@ -124,7 +124,12 @@ const REQUIRED_ARTIFACTS = [
 // the per-core ssh choice in BackendPanel add ~8 KB of genuine app code. The shared imports
 // (sandboxCores, remoteFields, backendChoices) are pure and take no host code; bundle is 465003 bytes
 // (~1.9 KB headroom).
-const APP_BUNDLE_BUDGET_BYTES = 456 * 1024;
+// Raised 456 → 460 KB for T1430 (the Agents › Skills tab): SkillsTab with its pack rows, role chips,
+// built-in and approach rows, and the pure skillsModel toggle helpers add ~4.7 KB of genuine app code.
+// The pack list reaches the webview as host-built state; the only runtime import is the
+// SKILL_PACK_ROLES constant from the dependency-free registry, so no host code is bundled;
+// bundle is 469752 bytes (~1.3 KB headroom).
+const APP_BUNDLE_BUDGET_BYTES = 460 * 1024;
 const APP_BUNDLE = 'dist/ui/settings/app.webview.js';
 
 function fail(message) {
