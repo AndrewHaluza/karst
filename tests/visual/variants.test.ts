@@ -45,10 +45,6 @@ const ALLOWED_BASELINE_COLLISIONS: readonly AllowedCollision[] = [
     reason: 'The mandatory populated id and the route sweep both open the General route on the realistic settings.',
   },
   {
-    baselines: ['settings--nav-agents-narrow', 'settings--roles-narrow-collapsed'],
-    reason: 'The Agents route opens on the Roles tab with every row collapsed, so the nav shot equals the roles shot.',
-  },
-  {
     baselines: ['settings--nav-agents-tight', 'settings--roles-graph-tight', 'settings--roles-tight-collapsed'],
     reason: 'At 320 px all three open the Roles tab with no row selected, so the graph rows stay collapsed.',
   },

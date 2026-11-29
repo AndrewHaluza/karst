@@ -1,5 +1,6 @@
 /** The settings variants (ui:VISUAL-VARIANTS). */
 import { formatAgentsHash } from '../../../src/ui/settings/app/sections/agentsRoute.js';
+import type { SkillPackView } from '../../../src/ui/settings/state.js';
 import { settingsRoutes } from '../settingsRoutes.js';
 import {
   CLICKUP_SETTINGS,
@@ -179,6 +180,49 @@ const channelsNarrowVariants = (): Variant[] =>
     }),
     route: { section: 'agents', hash: formatAgentsHash(route) },
   }));
+
+/**
+ * T1430 (D844, @ui:UI-R57): the Skills tab. The route variant is the realistic
+ * state, whose `BUNDLED_SKILL_PACKS` projection is empty — the "No skill packs"
+ * state at every settings width. The available and unavailable rows and the
+ * narrow/tight stacking are dark-only shots (`skipLayout`: the route owns the
+ * layout run).
+ */
+const BROWSER_PACK: SkillPackView = {
+  id: 'karst-browser',
+  label: 'Browser control',
+  description: 'Opens the ticket’s running app in an isolated Chrome: pages, clicks, console, network, screenshots.',
+  roles: ['implementation', 'uatTester'],
+  available: { ok: true },
+};
+
+const BROWSER_PACK_UNAVAILABLE: SkillPackView = {
+  ...BROWSER_PACK,
+  available: { ok: false, reason: 'Chrome not found. Install Google Chrome or Chromium.' },
+};
+
+function skillsVariant(
+  id: string,
+  packs: readonly SkillPackView[],
+  width?: number,
+): Variant {
+  return {
+    ...variant('settings', id, () => stateMessage({ ...REALISTIC_SETTINGS, skillPacks: packs }), {
+      baseline: `settings--${id}`,
+      themes: DARK_ONLY,
+      skipLayout: true,
+      ...(width === undefined ? {} : { width }),
+    }),
+    route: { section: 'agents', hash: formatAgentsHash({ tab: 'skills' }) },
+  };
+}
+
+const skillsVariants = (): Variant[] => [
+  skillsVariant('agents-skills-available', [BROWSER_PACK]),
+  skillsVariant('agents-skills-unavailable', [BROWSER_PACK_UNAVAILABLE]),
+  skillsVariant('agents-skills-narrow', [BROWSER_PACK], 630),
+  skillsVariant('agents-skills-tight', [BROWSER_PACK, BROWSER_PACK_UNAVAILABLE], 320),
+];
 
 /**
  * T1297 SET-26: the graph approach card at the wide, mid and narrow tiers (@ui:UI-R57).
@@ -493,6 +537,7 @@ export const settingsVariants = (): Variant[] => [
   ...rolesNarrowVariants(),
   ...rolesGraphVariants(),
   ...channelsNarrowVariants(),
+  ...skillsVariants(),
   ...approachesGraphVariants(),
   ...approachesRosterVariants(),
   ...approachesDrawerGitVariants(),

@@ -7,12 +7,13 @@
  *   #agents/accounts[/<core>[/<account>]]
  *   #agents/sandbox
  *   #agents/channels[/<core>]
+ *   #agents/skills
  *
  * An old Presets link (`#presets…`) redirects to the Roles tab. Anything
  * unrecognised parses to the Roles tab with no selection — never an error, a
  * stale hash must not leave the page blank.
  */
-export type AgentsTab = 'roles' | 'profiles' | 'accounts' | 'sandbox' | 'channels';
+export type AgentsTab = 'roles' | 'profiles' | 'accounts' | 'sandbox' | 'channels' | 'skills';
 
 export interface AgentsRoute {
   readonly tab: AgentsTab;
@@ -42,6 +43,7 @@ export function parseAgentsHash(hash: string): AgentsRoute {
   if (head === 'agents' && tab === 'channels') {
     return selected ? { tab: 'channels', selected } : { tab: 'channels' };
   }
+  if (head === 'agents' && tab === 'skills') return { tab: 'skills' };
   const onRoles = head === 'agents' && tab === 'roles';
   return {
     tab: 'roles',

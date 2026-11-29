@@ -32,6 +32,10 @@ const AGENTS_HASHES: readonly string[] = [
   // T1405: the read-only Channels map (default core, and the unsupported-cell view).
   formatAgentsHash({ tab: 'channels' }),
   formatAgentsHash({ tab: 'channels', selected: 'antigravity' }),
+  // T1430: the Skills tab. The realistic state carries no packs, so this route
+  // records the "No skill packs in this version." state at every width; the
+  // available and unavailable states are dark-only variants.
+  formatAgentsHash({ tab: 'skills' }),
 ];
 
 export function settingsRoutes(): readonly LayoutRoute[] {

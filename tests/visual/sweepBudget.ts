@@ -138,7 +138,12 @@ export const SWEEP_BUDGET: Readonly<Record<ViewId, SweepCount>> = {
   //   failure, probe pending and a core with no ssh support — at the wide, mid and narrow tiers (+15 screenshots). The
   //   populated remotes table is a new page shape, so `ssh-ok-wide` carries the layout runs at the shared settings
   //   widths (+5); every other state is skipLayout.
-  settings: { screenshots: 146, layout: 177 },
+  // T1430 (D844, @ui:UI-R57, @ui:VISUAL-VARIANTS): the Skills tab. The route
+  //   variant captures its empty-pack state at ALL_THEMES (+3 screenshots) and opens
+  //   the new Agents page at every SETTINGS_LAYOUT_WIDTHS width plus its resize test
+  //   (+8 layout runs); the available, unavailable, narrow and tight shots are
+  //   dark-only and skipLayout (+4 screenshots).
+  settings: { screenshots: 153, layout: 185 },
   // T1099 stage-chip tier variants, @ui:UI-R57: 2 widths x 2 themes (+4 screenshots).
   // T1103 waits-on variants (a row with 3 references and its +N list), @ui:UI-R57: 2 widths x 2 themes (+4 screenshots) and their layout runs (+5).
   // T1104 queue-chips variants (the Queue pane open, verb + chip on one line and on two), @ui:UI-R57: 2 widths x 2 themes (+4 screenshots) and their layout runs (+5).

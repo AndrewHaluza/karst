@@ -1,6 +1,6 @@
 /* ───────── Agents page (Roles + Agent profiles tabs) ─────────
    Tokens only; layout classes are scoped to #section-agents. */
-/* The tab row wraps: five tabs do not fit the 320px page floor on one line (T1405). */
+/* The tab row wraps: six tabs do not fit the 320px page floor on one line (T1430). */
 #section-agents .agents-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -892,4 +892,61 @@
     gap: var(--k-space-2);
   }
   #section-agents .channels-map td::before { content: attr(data-col); color: var(--k-text-dim); font-size: var(--k-text-sm); }
+}
+
+/* Skills tab (T1430, D844): the per-role switches for the bundled skill packs.
+   Three titled settings-list sections, never a card (prototype P78
+   agents-skills.html, @ui:UI-R39). A row pairs the pack copy with its role
+   chips; below the 700px container tier it stacks, chips left (@ui:UI-R43). */
+#section-agents .skills-tab { container: skills-tab / inline-size; }
+#section-agents .skills-section { margin-block: 0 var(--k-space-7); }
+#section-agents .skills-title {
+  margin: 0 0 var(--k-space-4);
+  padding-bottom: var(--k-space-3);
+  border-bottom: var(--k-border-w) solid var(--vscode-panel-border, var(--k-border));
+  font-size: var(--k-text-md);
+  font-weight: 600;
+}
+#section-agents .skills-help { margin: 0 0 var(--k-space-4); }
+#section-agents .skills-empty { margin: 0; }
+#section-agents .skills-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 340px);
+  gap: var(--k-space-7);
+  align-items: start;
+  padding: var(--k-space-3) 0;
+  border-bottom: var(--k-border-w) solid color-mix(in srgb, var(--vscode-panel-border, var(--k-border)) 65%, transparent);
+}
+#section-agents .skills-row-main { min-width: 0; }
+#section-agents .skills-name { font-weight: 600; min-width: 0; overflow-wrap: break-word; }
+#section-agents .skills-name code {
+  font-family: var(--k-font-mono);
+  font-size: var(--k-text-sm);
+  font-weight: 400;
+  color: var(--k-text-dim);
+  overflow-wrap: break-word;
+}
+#section-agents .skills-desc { color: var(--k-text-dim); font-size: var(--k-text-sm); overflow-wrap: break-word; }
+#section-agents .skills-status { margin-top: var(--k-space-1); font-size: var(--k-text-sm); }
+#section-agents .skills-status.is-ok { color: var(--k-success); }
+#section-agents .skills-status.is-warn { color: var(--k-attention-fg); }
+#section-agents .skills-roles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--k-space-2);
+  min-width: 0;
+}
+#section-agents .skills-always { color: var(--k-text-dim); font-size: var(--k-text-sm); }
+/* A pressed chip is the button tokens' own pair, so the "on" state keeps its
+   contrast in every theme (@ui:UI-R29). */
+#section-agents .skills-role-toggle[aria-pressed="true"] {
+  background: var(--vscode-button-background, var(--k-link));
+  border-color: var(--vscode-button-background, var(--k-link));
+  color: var(--vscode-button-foreground, var(--k-text));
+}
+@container skills-tab (max-width: 699px) {
+  #section-agents .skills-row { grid-template-columns: 1fr; gap: var(--k-space-2); }
+  #section-agents .skills-roles { justify-content: flex-start; }
 }

@@ -1,5 +1,5 @@
 /**
- * The Agents page: ONE place for agent identity. Five tabs —
+ * The Agents page: ONE place for agent identity. Six tabs —
  *
  *  - **Roles**: the preset selector, the roles table (every cell shows where its
  *    value comes from), the Default row and preset comparison;
@@ -9,7 +9,8 @@
  *    (applied at once, never part of the manifest Save);
  *  - **Sandbox**: the sandbox backend per agent core;
  *  - **Channels**: the read-only map of how each session kind and core talks to
- *    karst (`@arch:CHANNEL-MAP`).
+ *    karst (`@arch:CHANNEL-MAP`);
+ *  - **Skills**: the bundled skill packs, on or off per role (T1430, D844).
  *
  * An edit always lands in the layer that wins — the pin when the role is pinned,
  * otherwise the selected preset — so no edit can be dead (`rolesModel.ts`).
@@ -28,10 +29,11 @@ import { RemotesPanel } from './RemotesPanel.js';
 import { ProfilesTab } from './ProfilesTab.js';
 import { AccountsTab } from './AccountsTab.js';
 import { ChannelsTab } from './ChannelsTab.js';
+import { SkillsTab } from './SkillsTab.js';
 import { buildProfileEntries } from './profileModel.js';
 import { formatAgentsHash, parseAgentsHash, type AgentsRoute, type AgentsTab } from './agentsRoute.js';
 
-const TABS: readonly AgentsTab[] = ['roles', 'profiles', 'accounts', 'sandbox', 'channels'];
+const TABS: readonly AgentsTab[] = ['roles', 'profiles', 'accounts', 'sandbox', 'channels', 'skills'];
 
 /**
  * What the unsaved bar is waiting on. A route move (another tab or profile) is
@@ -82,7 +84,7 @@ export function AgentsSection() {
   // opened it on Escape / Keep editing (UI-R23, R27).
   const saveRef = useRef<HTMLButtonElement>(null);
   const returnRef = useRef<HTMLElement | null>(null);
-  const refs = useRef<Record<AgentsTab, HTMLButtonElement | null>>({ roles: null, profiles: null, accounts: null, sandbox: null, channels: null });
+  const refs = useRef<Record<AgentsTab, HTMLButtonElement | null>>({ roles: null, profiles: null, accounts: null, sandbox: null, channels: null, skills: null });
   // Bumped when a resolved move must land focus on a profile item. The list
   // owns its item refs, so the request travels as a prop, not a DOM query.
   const [focusTick, setFocusTick] = useState(0);
@@ -210,6 +212,7 @@ export function AgentsSection() {
     accounts: 'Accounts',
     sandbox: 'Sandbox',
     channels: 'Channels',
+    skills: 'Skills',
   };
 
   const onTabKey = (event: KeyboardEvent<HTMLButtonElement>, tab: AgentsTab): void => {
@@ -298,6 +301,8 @@ export function AgentsSection() {
           </>
         ) : route.tab === 'channels' ? (
           <ChannelsTab route={route} navigate={navigate} />
+        ) : route.tab === 'skills' ? (
+          <SkillsTab />
         ) : (
           <ProfilesTab route={route} navigate={navigate} buffers={buffers} setBuffer={setBuffer} focusTick={focusTick} />
         )}

@@ -8,7 +8,7 @@ describe('settingsRoutes', () => {
     for (const section of SETTINGS_SECTIONS) expect(covered.has(section)).toBe(true);
   });
 
-  it('opens the 11 Agents hashes', () => {
+  it('opens the 12 Agents hashes', () => {
     const hashes = settingsRoutes().flatMap((r) => (r.hash === undefined ? [] : [r.hash]));
     expect(hashes).toEqual([
       '#agents/roles',
@@ -22,6 +22,7 @@ describe('settingsRoutes', () => {
       '#agents/sandbox',
       '#agents/channels',
       '#agents/channels/antigravity',
+      '#agents/skills',
     ]);
   });
 

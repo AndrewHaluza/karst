@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildSettingsState } from './state.js';
+import { BUNDLED_SKILL_PACKS } from '../../skillPacks/registry.js';
 import type { Manifest } from '../../manifest/types.js';
 import { manifest as buildManifest, runnableRepo, slot } from '../../manifest/fixtures.js';
 import { bundledModelCatalog, type ModelCatalog } from '../../agent/modelCatalog.js';
@@ -178,5 +179,18 @@ describe('buildSettingsState', () => {
 
   it('defaults version to empty string when not provided', () => {
     expect(buildSettingsState(M).version).toBe('');
+  });
+
+  it('projects every bundled skill pack into a serializable view (T1430)', () => {
+    const state = buildSettingsState(M);
+    expect(state.skillPacks).toEqual(
+      BUNDLED_SKILL_PACKS.map((pack) => ({
+        id: pack.id,
+        label: pack.label,
+        description: pack.description,
+        roles: [...pack.roles],
+        available: pack.available(),
+      })),
+    );
   });
 });
