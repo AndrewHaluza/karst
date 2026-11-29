@@ -157,7 +157,7 @@ export async function cleanupForeignRemoteOp(deps: SandboxForeignDeps): Promise<
       // D830 part D: the dir is gone, so its remote folder-trust entry must not
       // survive it. Best effort: a failure warns and never undoes the removal.
       await removeDeletedRemoteWorkspaceTrust(
-        { ssh, controlDir, ...(deps.notify !== undefined ? { warn: (m: string) => deps.notify.warn(m) } : {}), ...(deps.debug !== undefined ? { debug: deps.debug } : {}) },
+        { ssh, controlDir, warn: (m: string) => deps.notify.warn(m), debug: deps.debug },
         s.remote,
         s.def,
         s.dir.path,

@@ -13,7 +13,7 @@ import { sshRunnerFor } from './sshRunnerFor.js';
 import type { RemoteDef } from '../../manifest/types.js';
 import { isRemoteTrusted, readRemoteTrust } from '../../agent/ssh/remoteTrust.js';
 import { sshControlDir } from '../../agent/ssh/sshControlDir.js';
-import { sshArgv } from '../../agent/ssh/sshProcess.js';
+import { NODE_SSH_PROCESS, sshArgv } from '../../agent/ssh/sshProcess.js';
 import { sshQuote } from '../../agent/ssh/sshQuote.js';
 import { addSshStray } from '../../agent/ssh/sshStrays.js';
 
@@ -566,17 +566,22 @@ function commitCount(n: number | undefined): string {
  * `unknown`, never a guessed 0.
  */
 async function remoteUnsyncedCount(deps: ForgetRemoteDeps, def: RemoteDef, name: string): Promise<number | undefined> {
-  const ssh = deps.sshRunner?.ssh;
-  if (ssh === undefined) return undefined;
+  // The window's runner deps carry no `ssh`: fall back to the real process, as `sshRunnerFor` does.
+  // Stryker disable next-line OptionalChaining: equivalent, a remote is reached only through a defined sshRunner (a missing one probes blocked, never present)
+  const ssh = deps.sshRunner?.ssh ?? NODE_SSH_PROCESS;
+  // Stryker disable next-line OptionalChaining: equivalent, sshRunner is defined here (its ssh was read above)
   const controlDir = deps.sshRunner?.controlDir ?? sshControlDir();
   const repo = `${def.remoteDir.replace(/\/+$/, '')}/${name}/repo`;
   const script = `# karst-forget-count\ngit -C ${sshQuote(repo)} rev-list --count HEAD --not ${sshQuote('--glob=refs/karst/base/*')} 2>/dev/null`;
   try {
     const out = await ssh.run(sshArgv(def, controlDir, script), { maxStdoutBytes: 1024, signal: AbortSignal.timeout(20_000) });
     if (out.transport === true || out.code !== 0) return undefined;
-    const n = Number(out.stdout.trim());
+    // `Number` ignores leading and trailing whitespace, so the newline of the count needs no trim.
+    const n = Number(out.stdout);
     return Number.isInteger(n) && n >= 0 ? n : undefined;
-  } catch {
+  }
+  // Stryker disable next-line BlockStatement: equivalent, an empty catch also returns undefined
+  catch {
     return undefined;
   }
 }
@@ -630,7 +635,7 @@ export async function forgetRemoteWorkspaceOp(deps: ForgetRemoteDeps, target: Sa
    */
   let reached = false;
   const memory = deps.forget.probeMemory;
-  if (def !== undefined && trusted) {
+  if (trusted) {
     const runner = sshRunnerFor(deps.sshRunner, placement, {
       ticketId: target.ticketId, projectRoot: deps.projectRoot,
       hostWorktreePath: deps.worktreeOf?.(target.ticketId) ?? deps.projectRoot,
@@ -649,9 +654,10 @@ export async function forgetRemoteWorkspaceOp(deps: ForgetRemoteDeps, target: Sa
     } else {
       // `unknown` is the unreachable case: it needs TWO failed probes 30 s apart.
       const now = (deps.forget.now ?? Date.now)();
-      const last = memory.unreachableAt.get(target.ticketId);
+      // A first failed probe has no earlier one: it counts as a gap of 0, which never qualifies.
+      const last = memory.unreachableAt.get(target.ticketId) ?? now;
       memory.unreachableAt.set(target.ticketId, now);
-      if (last !== undefined && now - last >= FORGET_UNREACHABLE_MS) memory.qualified.add(target.ticketId);
+      if (now - last >= FORGET_UNREACHABLE_MS) memory.qualified.add(target.ticketId);
       if (!memory.qualified.has(target.ticketId)) {
         deps.notify.warn(`ssh remote ${remote} did not answer. Karst offers "Forget remote workspace" after a second failed probe at least 30 s later, so a short drop is not mistaken for a dead remote.`);
         return false;
@@ -660,7 +666,8 @@ export async function forgetRemoteWorkspaceOp(deps: ForgetRemoteDeps, target: Sa
   }
 
   const path = def === undefined ? name : `${def.remoteDir.replace(/\/+$/, '')}/${name}`;
-  const count = reached && def !== undefined ? await remoteUnsyncedCount(deps, def, name) : undefined;
+  // `reached` is set only for a trusted remote, and a trusted remote is a declared one, so `def` is defined.
+  const count = reached ? await remoteUnsyncedCount(deps, def!, name) : undefined;
   const where = def === undefined ? `remote '${remote}' (no longer in karst.yml)` : `remote '${remote}' (${def.user}@${def.host}:${String(def.port ?? 22)})`;
   const detail = [
     `Forget the remote workspace of ${target.ticketLabel} on ${where}?`,

@@ -67,8 +67,9 @@ export interface StrayReturnDeps {
 }
 
 function tail(text: string): string {
-  const line = text.trim().split('\n').filter((l) => l.trim() !== '').at(-1);
-  return line === undefined ? '' : line.slice(0, 300);
+  // After the trim, the last line is never blank: no filter is needed.
+  const trimmed = text.trim();
+  return trimmed.slice(trimmed.lastIndexOf('\n') + 1).slice(0, 300);
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -81,13 +82,14 @@ function commits(n: number): string {
 
 /** The name segment of a `<remoteDir>/<name>` record; undefined when it is not a sandbox name. */
 export function strayName(record: Pick<SshStrayRecord, 'path'>): string | undefined {
-  const name = record.path.replace(/\/+$/, '').split('/').at(-1);
-  return name !== undefined && SANDBOX_NAME_RE.test(name) ? name : undefined;
+  const trimmed = record.path.replace(/\/+$/, '');
+  const name = trimmed.slice(trimmed.lastIndexOf('/') + 1);
+  return SANDBOX_NAME_RE.test(name) ? name : undefined;
 }
 
 /** The core segment of a sandbox name (`karst-<hash8>-<ticketId>-<core>`); the runner refuses an unknown one. */
 function coreOf(name: string): string {
-  return name.split('-').at(-1) ?? '';
+  return name.slice(name.lastIndexOf('-') + 1);
 }
 
 /** The remote answer is what gates the notification: `undefined` = unreachable, not "no commits". */
@@ -98,9 +100,11 @@ async function remoteCommitCount(deps: StrayReturnDeps, def: RemoteDef, path: st
   try {
     const out = await deps.ssh.run(sshArgv(def, controlDir, script), { maxStdoutBytes: 1024, signal: AbortSignal.timeout(STRAY_RETURN_TIMEOUT_MS) });
     if (out.transport === true || out.code !== 0) return undefined;
-    const n = Number(out.stdout.trim());
+    const n = Number(out.stdout); // Number() ignores the surrounding whitespace itself
     return Number.isInteger(n) && n >= 0 ? n : undefined;
-  } catch {
+  }
+  // Stryker disable next-line BlockStatement: equivalent, an empty catch also resolves to undefined
+  catch {
     return undefined;
   }
 }

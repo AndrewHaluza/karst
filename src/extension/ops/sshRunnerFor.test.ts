@@ -453,6 +453,13 @@ describe('sshRunnerFor (D826)', () => {
     expect(debug).toHaveBeenCalledWith(expect.stringContaining('[ssh devbox] stop:'));
   });
 
+  it('passes warn through to the runner: a failed close stop warns (D830)', async () => {
+    const ssh = fakeSshProcess({ 'karst-ssh-remote-stop': { code: 1, stderr: 'boom' } });
+    const warn = vi.fn();
+    await expect(sshRunnerFor(sshDeps(ssh, { warn }), PLACEMENT, TICKET).stopRemoteSession!()).resolves.toBe('failed');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('ssh devbox: the remote agent of ticket 7 is still running'));
+  });
+
   it('a host step builds no tmux launch', () => {
     const runner = sshRunnerFor(sshDeps(fakeSshProcess()), PLACEMENT, TICKET);
     const placed = runner.placeInteractive({ ticketId: 7, hostWorktreePath: '/wt', command: 'claude', args: [], env: {} });

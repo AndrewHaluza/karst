@@ -322,7 +322,7 @@ export async function removeDeletedRemoteWorkspaceTrust(
     controlDir: deps.controlDir ?? sshControlDir(),
     remoteCwd: `${path.replace(/\/+$/, '')}/repo`,
     remoteName: remote,
-    ...(deps.warn !== undefined ? { warn: deps.warn } : {}),
-    ...(deps.debug !== undefined ? { debug: deps.debug } : {}),
+    warn: deps.warn,
+    debug: deps.debug,
   });
 }

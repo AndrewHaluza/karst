@@ -37,6 +37,7 @@ import { carrySandboxOp } from './sandboxCarryOp.js';
 import { recreateSandboxNoSync, sandboxHasUnsynced } from './sandboxRebaseOps.js';
 import { runSandboxReconcile } from './bootSweeps.js';
 import { sshPlacementTarget } from './sshPlacementOps.js';
+import { sshBridgeWorkspace } from './sshBridgeOps.js';
 import { repairHostSessions } from './hostSessionRepair.js';
 import { confirmRemoteTrust } from './sshTrustOps.js';
 import { returningStraysOp } from './sshStrayReturnOps.js';
@@ -220,7 +221,7 @@ export function makeSandboxWiring(w: SandboxWiringInput) {
     if (def === undefined) return false;
     return readSshStrays(ssh.globalStorageDir, w.info)
       .some((s) => s.remote === target.remote
-        && (s.path === `${def.remoteDir.replace(/\/+$/, '')}/${target.sandboxName}` || s.path === target.sandboxName));
+        && (s.path === sshBridgeWorkspace(def, target.sandboxName) || s.path === target.sandboxName));
   };
   const clearSession = (id: number): void => setSessionId(w.store, id, null, null);
   const liveTickets = () => {
@@ -598,12 +599,11 @@ export function makeSandboxWiring(w: SandboxWiringInput) {
       // D830: a new placement for the same <remote>/<name> adopts the workspace, so its open
       // stray record must not mark it deletable. Best effort: the record is only an affordance.
       const target = sshPlacementTarget(placement);
-      const def = target === undefined ? undefined : w.sshRunner?.remotes()?.[target.remote];
-      if (target !== undefined && def !== undefined && w.sshRunner !== undefined) {
-        void dropSshStray(w.sshRunner.globalStorageDir, {
-          remote: target.remote,
-          path: `${def.remoteDir.replace(/\/+$/, '')}/${target.sandboxName}`,
-        }, w.debug);
+      const ssh = w.sshRunner;
+      if (target === undefined || ssh === undefined) return true;
+      const def = ssh.remotes()?.[target.remote];
+      if (def !== undefined) {
+        void dropSshStray(ssh.globalStorageDir, { remote: target.remote, path: sshBridgeWorkspace(def, target.sandboxName) }, w.debug);
       }
       return true;
     },
