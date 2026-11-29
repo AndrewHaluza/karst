@@ -8,6 +8,7 @@
  */
 
 import type { HeadlessPolicy, InteractivePolicy } from './gatePolicy.js';
+import type { McpServerEntry } from './mcpConfig.js';
 import type { AiCallSite } from './aiCallSites.js';
 import type { HeadlessOutputChunk } from './headlessSpawn.js';
 import type { TokenUsage } from './tokenUsage.js';
@@ -173,6 +174,15 @@ export interface RunHeadlessOpts {
    * over the host env there. Absent → the child inherits the host env.
    */
   env?: Readonly<Record<string, string>>;
+  /**
+   * The role's karst-OWNED skill-pack MCP servers (§ skill packs) — one entry
+   * per active pack, keyed by pack id (also the server name). The run keeps the
+   * strict isolation of `mcpIsolationHeadless` and registers ONLY these, never
+   * the operator's own servers. A core that cannot declares
+   * `AdapterSurfaces.mcpServersHeadless` unsupported and ignores the field;
+   * absent → the argv is byte-identical to a run without packs.
+   */
+  mcpServers?: Readonly<Record<string, McpServerEntry>>;
 }
 
 export interface HeadlessResult {

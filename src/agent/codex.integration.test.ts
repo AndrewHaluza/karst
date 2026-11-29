@@ -1728,6 +1728,34 @@ describe('CodexAdapter headless execution', () => {
     expect(args.some((arg) => arg.startsWith('mcp_servers.'))).toBe(false);
   });
 
+  it('never disables a pack server, and registers it after the isolation reset', async () => {
+    const spawn = vi.fn(
+      fakeSpawn(
+        { stdout: okJsonl, exitCode: 0 },
+        { stdout: JSON.stringify([{ name: 'karst-fake' }, { name: 'userone' }]), exitCode: 0 },
+      ),
+    );
+    await new CodexAdapter(spawn).runHeadless({
+      cwd: '/wt',
+      prompt: '- inspect',
+      mcpServers: { 'karst-fake': { command: 'node', args: ['/fake/server.js'] } },
+    });
+    const args = execSpawn(spawn).args;
+    const configs = args.flatMap((arg, i) => (args[i - 1] === '--config' ? [arg] : []));
+    // The run's own server is excluded from the disables: disabling it would
+    // silently drop it. The operator's other server is still disabled.
+    expect(configs.slice(0, 2)).toEqual([
+      'mcp_servers={}',
+      'mcp_servers={userone={enabled=false}}',
+    ]);
+    // The pack pair comes AFTER the reset; codex MERGES `--config` overrides,
+    // so the server is enabled for this run.
+    const reset = args.indexOf('mcp_servers={}');
+    const enabled = args.indexOf('mcp_servers.karst-fake.command="node"');
+    expect(enabled).toBeGreaterThan(reset);
+    expect(args).toContain('mcp_servers.karst-fake.args=["/fake/server.js"]');
+  });
+
   it('reads the configured names with the same account, env and cwd as the run', async () => {
     configureAccounts({
       codex: {

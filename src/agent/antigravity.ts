@@ -208,6 +208,9 @@ export class AntigravityAdapter implements AgentAdapter {
         'persistent, cross-session server list (add/remove/list/enable/disable), so a ' +
         'headless -p run still inherits whatever servers are currently enabled',
     ),
+    mcpServersHeadless: unsupported(
+      'agy has no per-run MCP flag; `agy mcp` is persistent and cross-session',
+    ),
     toolActivity: unsupported(
       'agy has no hook channel; lifecycle is READ from its conversation DB, ' +
         'which has no PostToolUse equivalent — tool activity per turn is unobservable',
@@ -557,6 +560,15 @@ export class AntigravityAdapter implements AgentAdapter {
     if (opts.effort) args.push('--effort', opts.effort);
     // `allowedTools` is declared unsupported on `surfaces` — the agy CLI has no
     // per-run tool allowlist flag. Declared, never silently dropped.
+    //
+    // § skill packs: `mcpServersHeadless` is declared unsupported too — the pack
+    // servers are ignored, and the caller has already turned each granted pack
+    // into a skip event, so one debug line is the whole trace here.
+    if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
+      opts.debug?.(
+        `[agent:antigravity] skill packs: ignoring ${Object.keys(opts.mcpServers).length} MCP server(s) — agy has no per-run MCP flag`,
+      );
+    }
 
     // The prompt is ticket prose — never logged in full. The debug line names
     // the invocation and redacts the prompt to its length (§ debug logging).

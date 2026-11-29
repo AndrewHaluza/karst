@@ -996,6 +996,7 @@ export class OpencodeAdapter implements AgentAdapter {
         'connections from the `mcp` section of opencode.json (opencode issue #20072); ' +
         'there is no per-run flag to drop operator-configured MCP servers',
     ),
+    mcpServersHeadless: SUPPORTED,
     toolActivity: unsupported(
       'opencode\'s plugin emits session.created/session.idle/permission.asked/session.status ' +
         'but no PostToolUse events; the running signal is session.status:busy/retry, ' +
@@ -1498,6 +1499,16 @@ export class OpencodeAdapter implements AgentAdapter {
                 : {},
             ),
           ),
+          // § skill packs: the role's karst-owned pack servers ride the same
+          // `OPENCODE_CONFIG_CONTENT` overlay an interactive launch uses, so the
+          // run registers ONLY them on top of the isolation (`--pure`).
+          ...(opts.mcpServers && Object.keys(opts.mcpServers).length > 0
+            ? {
+                OPENCODE_CONFIG_CONTENT: JSON.stringify({
+                  mcp: opencodeMcpSection({ ...opts.mcpServers }),
+                }),
+              }
+            : {}),
         },
         onOutput: consoleStream ? consoleStream.append : opts.onOutput,
       });

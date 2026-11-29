@@ -39,7 +39,14 @@ import { tmpdir } from 'node:os';
 import { join, dirname, relative, sep } from 'node:path';
 
 /** Replace the adapter's spawn with one that records argv and answers `stdout`. */
-type SpawnCall = { command: string; args: string[]; cwd: string; opts?: HeadlessSpawnOptions };
+type SpawnCall = {
+  command: string;
+  args: string[];
+  cwd: string;
+  opts?: HeadlessSpawnOptions;
+  /** claude's `--mcp-config` document, read while the run held the temp file. */
+  mcpConfig?: unknown;
+};
 
 function withRecordedSpawn(
   adapter: AgentAdapter,
@@ -60,7 +67,13 @@ function withRecordedSpawn(
     if (args.at(-1) === '--json' && args.at(-2) === 'list' && args.at(-3) === 'mcp') {
       return { stdout: '[]', stderr: '', exitCode: 0 };
     }
-    calls.push({ command, args, cwd, opts });
+    // Read a run-scoped MCP config BEFORE the adapter's `finally` removes it.
+    const mcpAt = args.indexOf('--mcp-config');
+    const mcpConfig =
+      mcpAt >= 0 && args[mcpAt + 1] !== undefined
+        ? (JSON.parse(readFileSync(args[mcpAt + 1]!, 'utf8')) as unknown)
+        : undefined;
+    calls.push({ command, args, cwd, opts, ...(mcpConfig !== undefined ? { mcpConfig } : {}) });
     return { stdout: result.stdout, stderr: result.stderr ?? '', exitCode: result.exitCode };
   };
   return calls;
@@ -216,6 +229,7 @@ describe.each(IMPLEMENTED_PROVIDERS)('adapter conformance: %s', (provider) => {
       'hookChannel',
       'endpointRebind',
       'mcpIsolationHeadless',
+      'mcpServersHeadless',
       'toolActivity',
       'skillDiscovery',
       'entryOrchestrators',
@@ -816,6 +830,92 @@ describe.each(IMPLEMENTED_PROVIDERS)('adapter conformance: %s', (provider) => {
     } else {
       expect(flag, `${provider} declared unsupported must map to null`).toBeNull();
     }
+  });
+
+  // § skill packs (D842): a headless role's karst-owned pack servers are the
+  // ONLY servers such a run registers, and they ride each core's own per-run
+  // channel ON TOP of the proven isolation. A core that cannot registers the
+  // surface as unsupported and its argv is unchanged.
+  it('registers the role\'s pack servers only on a core that declares mcpServersHeadless', async () => {
+    const surfaces = surfacesOf(provider);
+    expect(surfaces.mcpServersHeadless, `${provider} declares no mcpServersHeadless`).toBeDefined();
+    const adapter = resolveAdapter(provider);
+    const FAKE = 'karst-fake';
+    const servers = { [FAKE]: { command: 'node', args: ['/fake/server.js'] } };
+
+    // The no-pack baseline is the old argv: it can never carry a pack marker.
+    const plain = withRecordedSpawn(adapter, { stdout: OK_STDOUT[provider], exitCode: 0 });
+    await adapter.runHeadless(baseOpts());
+    const plainArgs = plain[0]!.args;
+    expect(plainArgs.join('\u0000'), `${provider} no-pack argv`).not.toContain(FAKE);
+
+    const calls = withRecordedSpawn(adapter, { stdout: OK_STDOUT[provider], exitCode: 0 });
+    await adapter.runHeadless({ ...baseOpts(), mcpServers: servers });
+    const args = calls[0]!.args;
+
+    if (!surfaces.mcpServersHeadless.supported) {
+      // Declared unsupported: the option is dropped, and the argv is exactly the
+      // no-pack argv (agy manages MCP only persistently).
+      expect(args, `${provider} must not invent an MCP flag`).toEqual(plainArgs);
+      return;
+    }
+
+    if (provider === 'claude') {
+      // `--strict-mcp-config` alone isolates; the pack config rides its OWN file
+      // (never `{}`, which the CLI rejects) and `-p` needs each server's tools
+      // explicitly allowed or the agent cannot call them.
+      const isolation = args.indexOf('--strict-mcp-config');
+      const config = args.indexOf('--mcp-config');
+      expect(isolation).toBeGreaterThanOrEqual(0);
+      expect(config).toBe(isolation + 1);
+      const file = args[config + 1]!;
+      expect(file).not.toBe('{}');
+      expect(calls[0]!.mcpConfig).toEqual({ mcpServers: servers });
+      expect(args).toContain('--allowedTools');
+      expect(args[args.indexOf('--allowedTools') + 1]).toContain(`mcp__${FAKE}`);
+      // Per-run temp file: removed when the run ends.
+      expect(existsSync(file), 'the temp MCP config is removed when the run ends').toBe(false);
+      return;
+    }
+    if (provider === 'codex') {
+      // The reset/disables come first; the pack pair follows and is MERGED.
+      const reset = args.indexOf('mcp_servers={}');
+      const pairs = args.flatMap((a, i) => (args[i - 1] === '--config' ? [a] : []));
+      expect(reset).toBeGreaterThanOrEqual(0);
+      expect(pairs).toContain(`mcp_servers.${FAKE}.command="node"`);
+      expect(pairs).toContain(`mcp_servers.${FAKE}.args=["/fake/server.js"]`);
+      const pairAt = args.indexOf(`mcp_servers.${FAKE}.command="node"`);
+      expect(pairAt).toBeGreaterThan(reset);
+      return;
+    }
+    // opencode and opencode2 carry the mcp section in the per-run config blob.
+    const blob = calls[0]!.opts?.isolationEnv?.OPENCODE_CONFIG_CONTENT;
+    expect(blob, `${provider} OPENCODE_CONFIG_CONTENT`).toBeTruthy();
+    const config = JSON.parse(blob!) as {
+      mcp?: Record<string, { type?: string; command?: string[]; enabled?: boolean }>;
+    };
+    expect(config.mcp?.[FAKE]).toEqual({
+      type: 'local',
+      command: ['node', '/fake/server.js'],
+      enabled: true,
+    });
+  });
+
+  it('leaves every argv and env byte-identical when no pack server is asked for', async () => {
+    const adapter = resolveAdapter(provider);
+    const without = withRecordedSpawn(adapter, { stdout: OK_STDOUT[provider], exitCode: 0 });
+    await adapter.runHeadless(baseOpts());
+    const explicitEmpty = withRecordedSpawn(adapter, { stdout: OK_STDOUT[provider], exitCode: 0 });
+    await adapter.runHeadless({ ...baseOpts(), mcpServers: {} });
+    // A fresh session id is generated per run; every OTHER argv entry (and the
+    // env) must match exactly.
+    const normalize = (args: string[]): string[] =>
+      args.map((a, i) => (args[i - 1] === '--session-id' ? '<session-id>' : a));
+    expect(normalize(explicitEmpty[0]!.args)).toEqual(normalize(without[0]!.args));
+    expect(explicitEmpty[0]!.opts?.isolationEnv).toEqual(without[0]!.opts?.isolationEnv);
+    expect(without[0]!.args).not.toContain('--mcp-config');
+    expect(without[0]!.args.some((a) => a.startsWith('mcp__'))).toBe(false);
+    expect(without[0]!.mcpConfig).toBeUndefined();
   });
 
   it('never passes an argument the core\'s CLI rejects', async () => {
