@@ -22,6 +22,12 @@ export interface DashboardSandboxView {
   readonly hostProtection?: 'core-native' | 'prompted';
   /** The remote behind an ssh view: its name and mode (D825, `arch:AC-67`). Absent on every other backend. */
   readonly ssh?: { readonly remote: string; readonly mode?: RemoteMode };
+  /**
+   * "Forget remote workspace" (D830): present only when the recorded placement is
+   * `ssh` and its runner is unusable (remote removed or not confirmed, or the
+   * host injected the two-unreachable-probe answer). `reason` names why.
+   */
+  readonly forget?: { readonly reason: string };
   /** "Open shell in sandbox": enabled only when `available`; `why` is the visible hint of the disabled item. */
   readonly shell: { readonly available: boolean; readonly why: string | null };
 }
@@ -40,6 +46,10 @@ export interface SandboxViewInput {
   readonly remotes?: Readonly<Record<string, RemoteDef>> | undefined;
   /** The host's cached shell probe; absent = no sandbox to open a shell in. */
   readonly shell?: { readonly available: boolean; readonly why: string | null } | undefined;
+  /** Whether the user confirmed this exact remote (D553); absent = treated as confirmed (no forget affordance). */
+  readonly remoteTrusted?: ((name: string, def: RemoteDef) => boolean) | undefined;
+  /** A host-computed forget decision (the two-unreachable-probe case); it wins over the static rule. */
+  readonly forget?: { readonly available: boolean; readonly reason?: string } | undefined;
 }
 
 /** Cores whose adapter declares `surfaces.sandboxInteractive` (claude seatbelt/bubblewrap, codex workspace-write). */
@@ -66,6 +76,25 @@ function placementRemote(placement: TicketPlacement): string | undefined {
   if (name === null) return undefined;
   const slash = name.indexOf('/');
   return slash > 0 ? name.slice(0, slash) : undefined;
+}
+
+/**
+ * The ONE static part of the "Forget remote workspace" rule (D830): a recorded
+ * ssh placement whose remote is no longer declared or is not confirmed. The
+ * third case (two unreachable probes 30 s apart) needs a probe, so the host
+ * injects `forget` for it.
+ */
+function forgetReasonOf(
+  placement: TicketPlacement,
+  remotes: Readonly<Record<string, RemoteDef>> | undefined,
+  trusted: ((name: string, def: RemoteDef) => boolean) | undefined,
+): { readonly reason: string } | undefined {
+  const remote = placementRemote(placement);
+  if (remote === undefined) return { reason: 'ssh: the placement names no remote' };
+  const def = remotes?.[remote];
+  if (def === undefined) return { reason: `ssh: remote '${remote}' is not in remotes` };
+  if (trusted !== undefined && !trusted(remote, def)) return { reason: `ssh remote '${remote}' is not confirmed` };
+  return undefined;
 }
 
 /**
@@ -97,15 +126,19 @@ export function buildSandboxView(input: SandboxViewInput): DashboardSandboxView 
     if (placement.backend === 'ssh') {
       const remote = placementRemote(placement);
       const def = remote === undefined ? undefined : input.remotes?.[remote];
+      const forget = input.forget !== undefined
+        ? (input.forget.available ? { reason: input.forget.reason ?? 'the ssh remote of this ticket is not usable' } : undefined)
+        : forgetReasonOf(placement, input.remotes, input.remoteTrusted);
+      const withForget = <T extends DashboardSandboxView>(view: T): T => (forget === undefined ? view : { ...view, forget });
       if (remote === undefined || def === undefined) {
         // A placement keeps its ssh kind even when the remote is gone: the runner refuses, it never runs on host (D826).
-        return {
+        return withForget({
           backend: 'ssh', core, workspace: 'clone', network: 'unknown', actions: true, carry: input.rewritten === true, shell,
           ...(remote === undefined ? {} : { ssh: { remote } }),
           note: remote === undefined ? 'ssh: the placement names no remote' : `ssh: remote '${remote}' is not in remotes`,
-        };
+        });
       }
-      return onRemote(remote, def.mode);
+      return withForget(onRemote(remote, def.mode));
     }
     return {
       backend: placement.backend,

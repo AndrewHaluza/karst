@@ -28,6 +28,7 @@ function actions(): DashboardActions {
     openSettings: vi.fn(),
     sandboxDiff: vi.fn(),
     sandboxStop: vi.fn(),
+    sandboxForget: vi.fn(),
     sandboxRemove: vi.fn(),
     sandboxCarry: vi.fn(),
     sandboxStashUpdate: vi.fn(),
@@ -300,7 +301,7 @@ describe('routeAction', () => {
   it('parses and dispatches the sandbox actions, which carry no payload', () => {
     const a = actions();
     for (const [type, fn] of [
-      ['sandbox-sync', 'sandboxSync'], ['sandbox-shell', 'sandboxShell'], ['open-settings', 'openSettings'], ['sandbox-diff', 'sandboxDiff'], ['sandbox-stop', 'sandboxStop'], ['sandbox-remove', 'sandboxRemove'],
+      ['sandbox-sync', 'sandboxSync'], ['sandbox-shell', 'sandboxShell'], ['open-settings', 'openSettings'], ['sandbox-diff', 'sandboxDiff'], ['sandbox-stop', 'sandboxStop'], ['sandbox-remove', 'sandboxRemove'], ['sandbox-forget', 'sandboxForget'],
       ['sandbox-carry', 'sandboxCarry'],
       ['sandbox-stash-update', 'sandboxStashUpdate'],
     ] as const) {

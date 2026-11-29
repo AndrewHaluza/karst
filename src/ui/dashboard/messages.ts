@@ -33,6 +33,7 @@ export type WebviewMessage =
   | { type: 'sandbox-diff' }
   | { type: 'sandbox-stop' }
   | { type: 'sandbox-remove' }
+  | { type: 'sandbox-forget' }
   | { type: 'sandbox-carry' }
   | { type: 'sandbox-stash-update' }
   | { type: 'sandbox-shell' }

@@ -5,9 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeSshProcess, type FakeSshAnswer } from '../../agent/ssh/fakeSshProcess.js';
 import { REMOTE_TRUST_FILE, remoteTrustKey } from '../../agent/ssh/remoteTrust.js';
 import { sshProjectPrefix } from '../../agent/ssh/sshNames.js';
-import { SSH_STRAYS_FILE } from '../../agent/ssh/sshStrays.js';
+import { SSH_STRAYS_FILE, readSshStrays } from '../../agent/ssh/sshStrays.js';
 import type { RemoteDef } from '../../manifest/types.js';
 import type { TicketPlacement } from '../../store/placement.js';
+import type { SessionRunner } from '../../agent/sessionRunner.js';
 import { fakeSshPlacement, fakeSshRunnerDeps, fakeTrustDir, FAKE_INSTALL_ID, FAKE_REMOTE } from './fakeSshRunnerDeps.js';
 import { fakeSbxProcess } from '../../agent/sbx/fakeSbxProcess.js';
 import { sbxName } from '../../agent/sbx/sbxName.js';
@@ -28,6 +29,7 @@ vi.mock('../../agent/sandboxInventory.js', async (importOriginal) => {
 
 import {
   sandboxKindOfCore, cleanupOrphansOp, depsForListedBox, listingFailedFor, onDoneOp, removeDoneMergedSandboxes, idleSandboxes, reconcileSandboxes, removeSandboxGuarded, stopSandboxOp, switchProviderOp,
+  forgetRemoteWorkspaceOp, newForgetProbeMemory, confirmRemoteChoice, FORGET_REMOTE, SYNC_FIRST, FORGET_UNREACHABLE_MS,
   CANCEL, OPEN_SYNC_DIFF, REMOVE_ANYWAY, REMOVE_ORPHANS, type ReconcileTicket, type SandboxLifecycleDeps,
 } from './sandboxLifecycleOps.js';
 
@@ -37,7 +39,7 @@ const box = (id: number, core = 'claude', state: 'running' | 'stopped' = 'runnin
   ({ runner: core.startsWith('opencode') ? 'docker' : 'sbx', name: name(id, core), ticketId: id, core, state });
 const target = { ticketId: 7, ticketLabel: 'T-7', core: 'claude', worktree: { path: '/wt', branch: 'feat/x' } };
 
-type Answers = Record<string, { code?: number; stdout?: string; stderr?: string }>;
+type Answers = Record<string, { code?: number; stdout?: string; stderr?: string; transport?: true }>;
 
 /** `sbx ls` / `docker ps` answers that list exactly these sandboxes. */
 function listing(boxes: readonly ProjectSandbox[]): Answers {
@@ -1370,5 +1372,135 @@ describe('scripted inventories: ssh boxes, strays and listing errors reach every
       expect(reconcileSandboxes(inv([]), [{ ...t, placementRemote: null }], () => true, clear)).toEqual({ running: [], stopped: [], missing: [], orphans: [] });
       expect(clear).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('forgetRemoteWorkspaceOp (D830 part B)', () => {
+  const forgetTarget = { ticketId: 7, ticketLabel: 'T-7', core: 'claude', worktree: { path: '/wt', branch: 'feat/x' } };
+  interface ForgetOver {
+    readonly answers?: Answers;
+    readonly trustDir?: string;
+    readonly remotes?: () => Readonly<Record<string, RemoteDef>> | undefined;
+    readonly placementOf?: () => TicketPlacement | null;
+    readonly roundRunning?: (ticketId: number) => boolean;
+    readonly choice?: string;
+    readonly now?: () => number;
+    readonly probeMemory?: ReturnType<typeof newForgetProbeMemory>;
+    readonly launchRunner?: SessionRunner;
+  }
+  function forgetHarness(over: ForgetOver = {}) {
+    const trustDir = over.trustDir ?? fakeTrustDir();
+    const ssh = fakeSshProcess({ '# karst-ssh-probe': { code: 0 }, '# karst-forget-count': { stdout: '2\n' }, ...over.answers });
+    const notify = { info: vi.fn(), warn: vi.fn(), error: vi.fn(async () => {}) };
+    const choose = vi.fn(async (): Promise<string | undefined> => over.choice);
+    const bridges = { dispose: vi.fn(async () => {}) };
+    const clearPlacement = vi.fn();
+    const clearSession = vi.fn();
+    const stopBridgeForwarder = vi.fn(async () => {});
+    const closeTunnels = vi.fn(async () => {});
+    const dropPendingStop = vi.fn(async () => {});
+    const confirmRemote = vi.fn(async () => {});
+    const probeMemory = over.probeMemory ?? newForgetProbeMemory();
+    const d = {
+      notify, projectRoot: '/p', choose, owns: () => true, bridges, openSyncDiff: async () => {},
+      placementOf: over.placementOf ?? ((): TicketPlacement => fakeSshPlacement(7)),
+      sshRunner: fakeSshRunnerDeps(ssh, { globalStorageDir: trustDir }), worktreeOf: () => '/wt',
+      ...(over.launchRunner === undefined ? {} : { launchRunner: over.launchRunner }),
+      forget: {
+        remotes: over.remotes ?? (() => ({ devbox: FAKE_REMOTE })), trustDir: () => trustDir,
+        ...(over.roundRunning === undefined ? {} : { roundRunning: over.roundRunning }),
+        clearPlacement, clearSession, stopBridgeForwarder, closeTunnels, dropPendingStop, confirmRemote,
+        effectiveBackend: () => 'host', probeMemory, now: over.now ?? (() => 1000),
+      },
+    };
+    return { d, ssh, notify, choose, bridges, clearPlacement, clearSession, stopBridgeForwarder, closeTunnels, dropPendingStop, confirmRemote, trustDir };
+  }
+
+  it('refuses a non-ssh placement', async () => {
+    const { d, choose, notify } = forgetHarness({ placementOf: () => ({ backend: 'host', core: 'claude', sandboxName: null, reason: null }) });
+    await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
+    expect(choose).not.toHaveBeenCalled();
+    expect(notify.warn).toHaveBeenCalledWith(expect.stringContaining('no remote workspace'));
+  });
+
+  it('refuses while a driver round runs', async () => {
+    const { d, choose, notify } = forgetHarness({ roundRunning: () => true });
+    await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
+    expect(choose).not.toHaveBeenCalled();
+    expect(notify.warn).toHaveBeenCalledWith(expect.stringContaining('a round is running'));
+  });
+
+  it('a removed remote is allowed with NO ssh call; confirm clears the placement and writes one stray', async () => {
+    const { d, ssh, choose, clearPlacement, clearSession, stopBridgeForwarder, closeTunnels, dropPendingStop, bridges, notify, trustDir } = forgetHarness({ remotes: () => ({}), choice: FORGET_REMOTE });
+    await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(true);
+    expect(ssh.calls).toEqual([]);
+    expect(choose).toHaveBeenCalledWith(expect.stringContaining("remote 'devbox' (no longer in karst.yml)"), [FORGET_REMOTE, CANCEL]);
+    expect(clearPlacement).toHaveBeenCalledWith(7);
+    expect(clearSession).toHaveBeenCalledWith(7);
+    expect(bridges.dispose).toHaveBeenCalledWith(7);
+    expect(stopBridgeForwarder).toHaveBeenCalledWith(7);
+    expect(closeTunnels).toHaveBeenCalledWith('devbox', fakeSshPlacement(7).sandboxName!.split('/')[1], 7);
+    expect(dropPendingStop).toHaveBeenCalledWith(7, fakeSshPlacement(7).sandboxName!.split('/')[1]);
+    expect(readSshStrays(trustDir)).toEqual([{
+      remote: 'devbox', path: fakeSshPlacement(7).sandboxName!.split('/')[1], ticketId: 7, forgottenAt: '1970-01-01T00:00:01.000Z',
+    }]);
+    expect(notify.info).toHaveBeenCalledWith(expect.stringContaining('Forgot the remote workspace of T-7'));
+    expect(notify.info).toHaveBeenCalledWith(expect.stringContaining('runs on host on the next launch'));
+  });
+
+  it('an unconfirmed remote offers the D553 confirm and NO Sync first, with zero ssh calls', async () => {
+    const trustDir = fakeTrustDir({ devbox: 'changed' });
+    const { d, ssh, choose, confirmRemote } = forgetHarness({ trustDir, choice: confirmRemoteChoice('devbox') });
+    await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
+    expect(ssh.calls).toEqual([]);
+    expect(choose).toHaveBeenCalledWith(expect.any(String), [confirmRemoteChoice('devbox'), FORGET_REMOTE, CANCEL]);
+    expect(confirmRemote).toHaveBeenCalledWith('devbox', FAKE_REMOTE);
+  });
+
+  it('a declared, confirmed, answering remote offers Sync first', async () => {
+    const { d, choose } = forgetHarness({ choice: undefined });
+    await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
+    expect(choose).toHaveBeenCalledWith(expect.stringContaining('2 commits not on the host'), [SYNC_FIRST, FORGET_REMOTE, CANCEL]);
+  });
+
+  it('one unreachable probe is not enough; two 30 s apart allow the forget', async () => {
+    const probeMemory = newForgetProbeMemory();
+    const answers: Answers = { '# karst-ssh-probe': { code: 255, transport: true } };
+    const first = forgetHarness({ answers, probeMemory, now: () => 1_000, choice: FORGET_REMOTE });
+    await expect(forgetRemoteWorkspaceOp(first.d, forgetTarget)).resolves.toBe(false);
+    expect(first.choose).not.toHaveBeenCalled();
+    expect(first.notify.warn).toHaveBeenCalledWith(expect.stringContaining('30 s'));
+
+    const second = forgetHarness({ answers, probeMemory, now: () => 1_000 + FORGET_UNREACHABLE_MS, choice: FORGET_REMOTE });
+    await expect(forgetRemoteWorkspaceOp(second.d, forgetTarget)).resolves.toBe(true);
+    expect(second.choose).toHaveBeenCalledWith(expect.stringContaining('unknown not on the host'), [FORGET_REMOTE, CANCEL]);
+  });
+
+  it('a failed Sync first cancels the forget', async () => {
+    const launchRunner = {
+      kind: 'sbx', enforcesSandbox: true, autonomous: true,
+      probeSandbox: async () => ({ state: 'present' as const }),
+      sync: async () => ({ ok: false as const, reason: 'not a fast-forward of the host branch' }),
+    } as unknown as SessionRunner;
+    const { d, choose, notify, clearPlacement } = forgetHarness({ choice: SYNC_FIRST, launchRunner });
+    await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
+    expect(choose).toHaveBeenCalledTimes(1);
+    expect(notify.warn).toHaveBeenCalledWith(expect.stringContaining('the sync failed'));
+    expect(clearPlacement).not.toHaveBeenCalled();
+  });
+
+  it('a dismissed modal changes nothing', async () => {
+    const { d, choose, clearPlacement, trustDir } = forgetHarness({ choice: undefined });
+    await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
+    expect(choose).toHaveBeenCalled();
+    expect(clearPlacement).not.toHaveBeenCalled();
+    expect(readSshStrays(trustDir)).toEqual([]);
+  });
+
+  it('refuses to forget when the remote answers but has no workspace to forget', async () => {
+    const { d, choose, notify } = forgetHarness({ answers: { '# karst-ssh-probe': { code: 44 } } });
+    await expect(forgetRemoteWorkspaceOp(d, forgetTarget)).resolves.toBe(false);
+    expect(choose).not.toHaveBeenCalled();
+    expect(notify.warn).toHaveBeenCalledWith(expect.stringContaining('no remote workspace'));
   });
 });

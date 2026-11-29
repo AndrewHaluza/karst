@@ -134,6 +134,14 @@ export interface DashboardAgentContext {
   sandboxRewritten?: (ticketId: number) => boolean;
   /** Whether "Open shell in sandbox" applies now (cached host-side probe; the state builder is sync). */
   sandboxShell?: (ticketId: number) => { available: boolean; why: string | null };
+  /** Whether the user confirmed this exact remote (D553), read at state build time (the card's forget rule). */
+  remoteTrust?: (name: string, def: NonNullable<Manifest['remotes']>[string]) => boolean;
+  /**
+   * The host-computed "Forget remote workspace" answer (D830): the card is built
+   * synchronously, so the third rule (two unreachable probes 30 s apart) is the
+   * host's. Undefined = the card's static rule decides.
+   */
+  forgetRemote?: (ticketId: number) => { available: boolean; reason?: string } | undefined;
   /** What the open PRs still lack, measured on the PR refresh ("Deliver to PR"); undefined = nothing. */
   undelivered?: (ticketId: number) => { hostAhead: number; sandboxAhead: number; byRepo?: Readonly<Record<string, number>> } | undefined;
   /**

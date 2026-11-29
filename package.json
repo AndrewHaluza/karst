@@ -270,6 +270,10 @@
         "title": "Karst: Clean Up Foreign Remote Workspaces"
       },
       {
+        "command": "karst.forgetRemoteWorkspace",
+        "title": "Karst: Forget Remote Workspace"
+      },
+      {
         "command": "karst.reloadWhenIdle",
         "title": "Karst: Reload window when idle"
       },

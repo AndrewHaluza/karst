@@ -1,8 +1,8 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { readSshStrays, SSH_STRAYS_FILE } from './sshStrays.js';
+import { addSshStray, dropSshStray, dropSshStraysOfTicket, readSshStrays, SSH_STRAYS_FILE } from './sshStrays.js';
 
 function dirWith(content?: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'karst-ssh-strays-'));
@@ -45,5 +45,53 @@ describe('readSshStrays (D824, edit 2)', () => {
     writeFileSync(file, '');
     expect(readSshStrays(file, warn)).toEqual([]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('cannot read'));
+  });
+});
+
+describe('the stray writer (D830)', () => {
+  it('writes one record, mode 0600, next to ssh-trust.json, atomically', async () => {
+    const dir = dirWith();
+    await addSshStray(dir, record);
+    const file = join(dir, SSH_STRAYS_FILE);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readSshStrays(dir)).toEqual([record]);
+    // No temp file is left behind.
+    expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('a second Forget of the same workspace refreshes it instead of duplicating it', async () => {
+    const dir = dirWith();
+    await addSshStray(dir, record);
+    const later = { ...record, forgottenAt: '2026-02-03T04:05:07.000Z' };
+    await addSshStray(dir, later);
+    expect(readSshStrays(dir)).toEqual([later]);
+  });
+
+  it('a record with an optional userHost keeps the plain records readable', async () => {
+    const dir = dirWith(JSON.stringify([record]));
+    await addSshStray(dir, { ...record, remote: 'other', path: '/x/y', userHost: 'dev@other:22' });
+    expect(readSshStrays(dir)).toEqual([record, { ...record, remote: 'other', path: '/x/y', userHost: 'dev@other:22' }]);
+  });
+
+  it('a non-string userHost makes the whole file untrustworthy', () => {
+    const warn = vi.fn();
+    expect(readSshStrays(dirWith(JSON.stringify([{ ...record, userHost: 22 }])), warn)).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('ignoring corrupt'));
+  });
+
+  it('dropSshStray removes one record and keeps the others', async () => {
+    const dir = dirWith();
+    const other = { ...record, remote: 'other', path: '/x/y' };
+    await addSshStray(dir, other);
+    await dropSshStray(dir, record);
+    expect(readSshStrays(dir)).toEqual([other]);
+  });
+
+  it('dropSshStraysOfTicket removes every record of one ticket', async () => {
+    const dir = dirWith();
+    await addSshStray(dir, { ...record, path: '/x/y' });
+    await addSshStray(dir, { ...record, ticketId: 8, path: '/x/z' });
+    await dropSshStraysOfTicket(dir, 7);
+    expect(readSshStrays(dir).map((r) => r.ticketId)).toEqual([8]);
   });
 });

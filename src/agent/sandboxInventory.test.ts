@@ -245,6 +245,19 @@ describe('listProjectSandboxes ssh remotes (D824, edit 1)', () => {
     ]);
   });
 
+  it('a stray record written for an undeclared remote (bare name) still marks the dir stray when it is declared again', async () => {
+    const dir = trustDir(trusted('devbox', DEVBOX));
+    const forgotten = sshName(7, 'claude');
+    writeFileSync(join(dir, SSH_STRAYS_FILE), JSON.stringify([
+      { remote: 'devbox', path: forgotten, ticketId: 7, forgottenAt: '2026-01-02T03:04:05.000Z' },
+    ]));
+    const ssh = fakeSshProcess({ [DEVBOX.remoteDir]: { stdout: remoteList([forgotten]) } });
+    const inv = await listProjectSandboxes({ ...base, remotes: { devbox: DEVBOX }, ssh, installId: INSTALL, trustDir: dir });
+    expect(inv.sandboxes).toEqual([
+      { runner: 'ssh', name: forgotten, remote: 'devbox', ticketId: 7, core: 'claude', state: 'running', stray: true },
+    ]);
+  });
+
   it('no remotes keeps the local listing byte-identical (no ssh call)', async () => {
     const ssh = fakeSshProcess();
     const inv = await listProjectSandboxes({ ...base, ssh });

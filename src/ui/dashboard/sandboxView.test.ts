@@ -274,3 +274,53 @@ describe('buildSandbox for a ticket-only sandbox (T1417)', () => {
     expect(sandboxShell).not.toHaveBeenCalled();
   });
 });
+
+describe('the Forget remote workspace affordance (D830)', () => {
+  const placement = { backend: 'ssh' as const, core: 'claude', sandboxName: 'devbox/karst-abcd1234-1-claude', reason: null };
+  const DIRECT = { host: 'vm', user: 'karst', mode: 'direct' as const, remoteDir: '/srv/karst' };
+
+  it('shows for a recorded placement whose remote is no longer declared', () => {
+    const view = buildSandboxView({ project: 'host', ticketOverride: null, core: 'claude', remotes: {}, placement });
+    expect(view).toMatchObject({ backend: 'ssh', forget: { reason: "ssh: remote 'devbox' is not in remotes" } });
+  });
+
+  it('shows for a declared but unconfirmed remote, with the reason', () => {
+    const view = buildSandboxView({
+      project: 'host', ticketOverride: null, core: 'claude', remotes: { devbox: DIRECT }, placement,
+      remoteTrusted: () => false,
+    });
+    expect(view).toMatchObject({ forget: { reason: "ssh remote 'devbox' is not confirmed" } });
+  });
+
+  it('shows the host-computed two-probe answer and hides it when the host says usable', () => {
+    const shown = buildSandboxView({
+      project: 'host', ticketOverride: null, core: 'claude', remotes: { devbox: DIRECT }, placement,
+      forget: { available: true, reason: 'ssh remote devbox did not answer twice' },
+    });
+    expect(shown).toMatchObject({ forget: { reason: 'ssh remote devbox did not answer twice' } });
+    const hidden = buildSandboxView({
+      project: 'host', ticketOverride: null, core: 'claude', remotes: { devbox: DIRECT }, placement,
+      forget: { available: false },
+    });
+    expect(hidden).not.toHaveProperty('forget');
+  });
+
+  it('never shows for a confirmed usable remote, a host placement, or a project ssh:<name> with no placement', () => {
+    expect(buildSandboxView({ project: 'host', ticketOverride: null, core: 'claude', remotes: { devbox: DIRECT }, placement, remoteTrusted: () => true }))
+      .not.toHaveProperty('forget');
+    expect(buildSandboxView({
+      project: 'host', ticketOverride: null, core: 'claude', remotes: {},
+      placement: { backend: 'host', core: 'claude', sandboxName: null, reason: null },
+    })).not.toHaveProperty('forget');
+    expect(buildSandboxView({ project: 'ssh:devbox', ticketOverride: null, core: 'claude', remotes: { devbox: DIRECT }, remoteTrusted: () => false }))
+      .not.toHaveProperty('forget');
+  });
+
+  it('a placement that names no remote still offers it, with that reason', () => {
+    const view = buildSandboxView({
+      project: 'host', ticketOverride: null, core: 'claude', remotes: {},
+      placement: { backend: 'ssh', core: 'claude', sandboxName: null, reason: null },
+    });
+    expect(view).toMatchObject({ forget: { reason: 'ssh: the placement names no remote' } });
+  });
+});

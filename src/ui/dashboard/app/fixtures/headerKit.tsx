@@ -86,7 +86,7 @@ function OpsProbe({ onOps, onOverlays }: { readonly onOps: (ops: PendingOps) => 
 const SENDERS = [
   'copyTicketKey', 'copyTicketMarkdown', 'openTicketMarkdown', 'openTicketLink', 'openDependency', 'detachSubtask', 'closeTicket', 'reopenTicket', 'archiveTicket', 'editTicket',
   'pauseExecution', 'unpauseExecution', 'createFollowUpTicket', 'setDisabledGates', 'toggleBind', 'setLayout', 'switchAgent', 'shipTicket',
-  'sandboxSync', 'sandboxDiff', 'sandboxStashUpdate', 'sandboxShell', 'sandboxStop', 'sandboxRemove', 'sandboxCarry', 'openSettings',
+  'sandboxSync', 'sandboxDiff', 'sandboxStashUpdate', 'sandboxShell', 'sandboxStop', 'sandboxRemove', 'sandboxForget', 'sandboxCarry', 'openSettings',
   'planOpen', 'planArtifacts',
 ] as const;
 

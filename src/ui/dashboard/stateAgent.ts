@@ -198,5 +198,7 @@ export function buildSandbox(
     shell: sandboxed ? agentContext.sandboxShell?.(ticket.id) : undefined,
     agentSandbox: agentContext.agentSandbox,
     placement,
+    ...(agentContext.remoteTrust === undefined ? {} : { remoteTrusted: agentContext.remoteTrust }),
+    ...(agentContext.forgetRemote === undefined ? {} : { forget: agentContext.forgetRemote(ticket.id) }),
   });
 }

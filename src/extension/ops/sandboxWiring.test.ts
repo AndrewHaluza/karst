@@ -16,7 +16,7 @@ import { createGraphRun } from '../../store/graph/graphRuns.js';
 import type { SessionRunner } from '../../agent/sessionRunner.js';
 import { fakeSshProcess, type FakeSshProcess } from '../../agent/ssh/fakeSshProcess.js';
 import { fakeSshPlacement, fakeSshRunnerDeps, fakeTrustDir, FAKE_INSTALL_ID, FAKE_REMOTE } from './fakeSshRunnerDeps.js';
-import { SSH_STRAYS_FILE } from '../../agent/ssh/sshStrays.js';
+import { SSH_STRAYS_FILE, readSshStrays } from '../../agent/ssh/sshStrays.js';
 import { sshProjectPrefix } from '../../agent/ssh/sshNames.js';
 import { sshControlPath } from '../../agent/ssh/sshProcess.js';
 import { REMOVE_FOREIGN } from './sandboxForeignOps.js';
@@ -1138,6 +1138,21 @@ describe('makeSandboxWiring.recordLaunchPlacement (D245)', () => {
     const { w } = wiring({ proc: fakeSbxProcess(), projectRoot: () => '/p/karst.yml', backendOn: () => true, projectId: () => undefined });
     expect(getPlacement(store, t)).toEqual(sbxP);
     expect(w).toBeDefined();
+  });
+  it('a new ssh placement for the same <remote>/<name> drops its open stray record (D830)', async () => {
+    const t = createTicket(store, { key: 'K-23', title: 'n' }).id;
+    const trustDir = fakeTrustDir();
+    const placement = fakeSshPlacement(t);
+    writeFileSync(join(trustDir, SSH_STRAYS_FILE), JSON.stringify([{
+      remote: 'devbox', path: `${FAKE_REMOTE.remoteDir}/${placement.sandboxName!.split('/')[1]}`, ticketId: t, forgottenAt: '2026-01-02T03:04:05.000Z',
+    }]));
+    const ssh = fakeSshProcess();
+    const { w } = wiring({
+      proc: fakeSbxProcess(), projectRoot: () => '/p/karst.yml', backendOn: () => true, projectId: () => undefined,
+      owned: new Set([t]), sshRunner: fakeSshRunnerDeps(ssh, { globalStorageDir: trustDir }),
+    });
+    expect(w.recordLaunchPlacement(t, placement, 'claude')).toBe(true);
+    await vi.waitFor(() => expect(readSshStrays(trustDir)).toEqual([]));
   });
 });
 

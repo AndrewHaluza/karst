@@ -10,6 +10,12 @@ import type { SbxGrantReleaser } from './sbxLaunchOauth.js';
 import { ensureSandboxSynced, probeOf, sandboxRunnerFor, type SandboxSyncDeps, type SandboxSyncTarget } from './sandboxSyncOps.js';
 import { sshPlacementTarget } from './sshPlacementOps.js';
 import { sshRunnerFor } from './sshRunnerFor.js';
+import type { RemoteDef } from '../../manifest/types.js';
+import { isRemoteTrusted, readRemoteTrust } from '../../agent/ssh/remoteTrust.js';
+import { sshControlDir } from '../../agent/ssh/sshControlDir.js';
+import { sshArgv } from '../../agent/ssh/sshProcess.js';
+import { sshQuote } from '../../agent/ssh/sshQuote.js';
+import { addSshStray } from '../../agent/ssh/sshStrays.js';
 
 /** A modal choice; `undefined` = dismissed (treated as the safe default). */
 export type Choose = (message: string, choices: readonly string[]) => Promise<string | undefined>;
@@ -486,4 +492,207 @@ export async function cleanupOrphansOp(deps: SandboxLifecycleDeps, liveTicketIds
   }
   deps.notify.info(`Removed ${plural(removed, 'orphan sandbox', 'orphan sandboxes')}.`);
   return removed;
+}
+
+/** `Forget remote workspace` (D830, edit 5): the ONE manual exit of an unusable remote placement. */
+export const FORGET_REMOTE = 'Forget remote workspace';
+/** Offered only when the remote is declared, confirmed and answers (a failed sync cancels the forget). */
+export const SYNC_FIRST = 'Sync first';
+/** How far apart the two failed probes must be before `Forget remote workspace` is offered (D830). */
+export const FORGET_UNREACHABLE_MS = 30_000;
+
+/** The D553 confirm action of an unconfirmed but still declared remote. */
+export function confirmRemoteChoice(name: string): string {
+  return `Confirm remote '${name}'`;
+}
+
+/**
+ * The in-memory probe history of the forget rule: one timestamp per ticket.
+ * Held by the window wiring, never persisted: a reload starts the two-probe
+ * count again, which only means the user waits one more 30 s window.
+ */
+export interface ForgetProbeMemory {
+  readonly unreachableAt: Map<number, number>;
+}
+
+export function newForgetProbeMemory(): ForgetProbeMemory {
+  return { unreachableAt: new Map() };
+}
+
+/**
+ * The host seams that only the forget path needs. Kept apart from
+ * `SandboxLifecycleDeps` so a stop/remove/sync caller names none of them.
+ */
+export interface ForgetRemoteOps {
+  /** The manifest's `remotes`, read now (a removed remote is `unknown`, never a host fallback: D826). */
+  readonly remotes: () => Readonly<Record<string, RemoteDef>> | undefined;
+  /** The dir of `ssh-trust.json` and `ssh-strays.json` (globalStorage), or undefined when unreadable. */
+  readonly trustDir: () => string | undefined;
+  /** A driver round is running: a placement may not change under it. */
+  readonly roundRunning?: (ticketId: number) => boolean;
+  /** `clearPlacement(store, ticketId)` (D830 step 5c). */
+  readonly clearPlacement: (ticketId: number) => void;
+  /** Clear the ticket's session ids for its own core (a new launch mints a fresh one). */
+  readonly clearSession: (ticketId: number) => void;
+  /** D556: stop the evidence forwarder of the ticket. */
+  readonly stopBridgeForwarder?: (ticketId: number) => void | Promise<void>;
+  /** D823: close the ticket's `-L`/`-R` tunnels for the forgotten workspace. */
+  readonly closeTunnels?: (remote: string, sandboxName: string, ticketId: number) => void | Promise<void>;
+  /** Drop a `pendingStop` record of the forgotten workspace (there is nothing left to stop). */
+  readonly dropPendingStop?: (ticketId: number, sandboxName: string) => void | Promise<void>;
+  /** D553: the confirm action offered for an unconfirmed remote (no ssh runs here). */
+  readonly confirmRemote?: (name: string, def: RemoteDef) => void | Promise<void>;
+  /** The backend the next launch will use, for the step 5e notice. */
+  readonly effectiveBackend: (ticketId: number) => string;
+  readonly probeMemory: ForgetProbeMemory;
+  readonly now?: () => number;
+}
+
+export interface ForgetRemoteDeps extends SandboxLifecycleDeps {
+  readonly forget: ForgetRemoteOps;
+}
+
+/** `n` commits, or `unknown` when the remote could not be asked (no ssh for an unconfirmed one). */
+function commitCount(n: number | undefined): string {
+  return n === undefined ? 'unknown' : plural(n, 'commit', 'commits');
+}
+
+/**
+ * The commit count not on the host, from the remote clone (D830 step 5b). One
+ * ssh call, made ONLY when the remote is declared and confirmed; any failure is
+ * `unknown`, never a guessed 0.
+ */
+async function remoteUnsyncedCount(deps: ForgetRemoteDeps, def: RemoteDef, name: string): Promise<number | undefined> {
+  const ssh = deps.sshRunner?.ssh;
+  if (ssh === undefined) return undefined;
+  const controlDir = deps.sshRunner?.controlDir ?? sshControlDir();
+  const repo = `${def.remoteDir.replace(/\/+$/, '')}/${name}/repo`;
+  const script = `# karst-forget-count\ngit -C ${sshQuote(repo)} rev-list --count HEAD --not ${sshQuote('--glob=refs/karst/base/*')} 2>/dev/null`;
+  try {
+    const out = await ssh.run(sshArgv(def, controlDir, script), { maxStdoutBytes: 1024, signal: AbortSignal.timeout(20_000) });
+    if (out.transport === true || out.code !== 0) return undefined;
+    const n = Number(out.stdout.trim());
+    return Number.isInteger(n) && n >= 0 ? n : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `Forget remote workspace` (D830, edit 5): the ONE manual exit for a ticket
+ * whose remote placement is unusable. It is never automatic, because moving a
+ * sandboxed ticket to the host without the user's action is exactly what
+ * `arch:AC-31`/`arch:AC-36` forbid.
+ *
+ * Allowed only when the recorded backend is `ssh`, no driver round runs, and the
+ * runner is NOT usable:
+ * - the remote is no longer in `karst.yml` (`unknown`, D826), or
+ * - `isRemoteTrusted` is false (no record, or a changed field: D553), or
+ * - `probeSandbox` was unreachable twice, at least `FORGET_UNREACHABLE_MS` apart.
+ *
+ * The remote files are never deleted here: a stray record is written (D824) and
+ * only its own `Delete` removes the workspace, once the remote answers.
+ * Returns whether the workspace was forgotten.
+ */
+export async function forgetRemoteWorkspaceOp(deps: ForgetRemoteDeps, target: SandboxSyncTarget): Promise<boolean> {
+  if (!deps.owns(target.ticketId)) {
+    deps.notify.warn(`The remote workspace of ${target.ticketLabel} stays. Another window owns the ticket.`);
+    return false;
+  }
+  if (deps.forget.roundRunning?.(target.ticketId) === true) {
+    deps.notify.warn(`${target.ticketLabel} stays: a round is running. Forget the remote workspace after it settles.`);
+    return false;
+  }
+  const placement = deps.placementOf(target.ticketId);
+  if (placement?.backend !== 'ssh') {
+    deps.notify.warn(`${target.ticketLabel} has no remote workspace to forget.`);
+    return false;
+  }
+  const sshTarget = sshPlacementTarget(placement);
+  if (sshTarget === undefined) {
+    deps.notify.warn(`The remote workspace of ${target.ticketLabel} stays: the placement names no remote.`);
+    return false;
+  }
+  const remote = sshTarget.remote;
+  const name = sshTarget.sandboxName;
+  const def = deps.forget.remotes()?.[remote];
+  const trustDir = deps.forget.trustDir();
+  const trusted = def !== undefined && trustDir !== undefined
+    && isRemoteTrusted(readRemoteTrust(trustDir, deps.debug), remote, def);
+
+  /** The remote answered in this call (a declared, confirmed remote only). */
+  let reached = false;
+  if (def !== undefined && trusted) {
+    const runner = sshRunnerFor(deps.sshRunner, placement, {
+      ticketId: target.ticketId, projectRoot: deps.projectRoot,
+      hostWorktreePath: deps.worktreeOf?.(target.ticketId) ?? deps.projectRoot,
+    });
+    const probe = await probeOf(runner);
+    if (probe.state === 'present') {
+      reached = true;
+      deps.forget.probeMemory.unreachableAt.delete(target.ticketId);
+    } else if (probe.state === 'absent') {
+      deps.notify.warn(`${target.ticketLabel} has no remote workspace on '${remote}' to forget.`);
+      return false;
+    } else {
+      // `unknown` is the unreachable case: it needs TWO failed probes 30 s apart.
+      const now = (deps.forget.now ?? Date.now)();
+      const last = deps.forget.probeMemory.unreachableAt.get(target.ticketId);
+      deps.forget.probeMemory.unreachableAt.set(target.ticketId, now);
+      if (last === undefined || now - last < FORGET_UNREACHABLE_MS) {
+        deps.notify.warn(`ssh remote ${remote} did not answer. Karst offers "Forget remote workspace" after a second failed probe at least 30 s later, so a short drop is not mistaken for a dead remote.`);
+        return false;
+      }
+    }
+  }
+
+  const path = def === undefined ? name : `${def.remoteDir.replace(/\/+$/, '')}/${name}`;
+  const count = reached && def !== undefined ? await remoteUnsyncedCount(deps, def, name) : undefined;
+  const where = def === undefined ? `remote '${remote}' (no longer in karst.yml)` : `remote '${remote}' (${def.user}@${def.host}:${String(def.port ?? 22)})`;
+  const detail = [
+    `Forget the remote workspace of ${target.ticketLabel} on ${where}?`,
+    path,
+    `${commitCount(count)} not on the host.`,
+    'The remote work is lost; karst records the folder as a stray and deletes nothing until the remote answers.',
+  ].join('\n');
+  // D553: for an unconfirmed remote karst runs NO ssh, so its only other action is the confirm.
+  const confirm = def === undefined || trusted ? undefined : confirmRemoteChoice(remote);
+  const choices = reached ? [SYNC_FIRST, FORGET_REMOTE, CANCEL] : [confirm, FORGET_REMOTE, CANCEL].filter((c): c is string => c !== undefined);
+  let choice = await deps.choose(detail, choices);
+  if (choice === SYNC_FIRST) {
+    const synced = await ensureSandboxSynced(deps, target);
+    if (!synced.ok) {
+      deps.notify.warn(`The remote workspace of ${target.ticketLabel} was not forgotten: the sync failed (${synced.reason}).`);
+      return false;
+    }
+    choice = await deps.choose(detail, [FORGET_REMOTE, CANCEL]);
+  }
+  if (choice === confirm) {
+    if (def !== undefined) await deps.forget.confirmRemote?.(remote, def);
+    return false;
+  }
+  if (choice !== FORGET_REMOTE) return false;
+
+  try {
+    deps.forget.clearPlacement(target.ticketId);
+    deps.forget.clearSession(target.ticketId);
+    await deps.bridges?.dispose(target.ticketId);
+    await deps.forget.stopBridgeForwarder?.(target.ticketId);
+    await deps.forget.closeTunnels?.(remote, name, target.ticketId);
+    await deps.forget.dropPendingStop?.(target.ticketId, name);
+  } catch (err) {
+    deps.notify.error(`The remote workspace of ${target.ticketLabel} was not forgotten: ${reasonText(err)}`);
+    return false;
+  }
+  if (trustDir !== undefined) {
+    await addSshStray(trustDir, {
+      remote,
+      ...(def === undefined ? {} : { userHost: `${def.user}@${def.host}:${String(def.port ?? 22)}` }),
+      path,
+      ticketId: target.ticketId,
+      forgottenAt: new Date((deps.forget.now ?? Date.now)()).toISOString(),
+    }, deps.debug);
+  }
+  deps.notify.info(`Forgot the remote workspace of ${target.ticketLabel}. It now runs on ${deps.forget.effectiveBackend(target.ticketId)} on the next launch.`);
+  return true;
 }

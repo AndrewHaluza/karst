@@ -54,6 +54,8 @@ describe('dashboard webviewSend', () => {
     expect(posted.at(-1)).toEqual({ type: 'sandbox-stop' });
     sender.sandboxRemove('r9');
     expect(posted.at(-1)).toEqual({ type: 'sandbox-remove', requestId: 'r9' });
+    sender.sandboxForget('r9b');
+    expect(posted.at(-1)).toEqual({ type: 'sandbox-forget', requestId: 'r9b' });
     sender.sandboxCarry('r10');
     expect(posted.at(-1)).toEqual({ type: 'sandbox-carry', requestId: 'r10' });
     sender.showChanges();
@@ -226,7 +228,7 @@ describe('dashboard webviewSend', () => {
     sender.planArtifacts(28);
     expect(posted.at(-1)).toEqual({ type: 'plan-artifacts', sessionId: 28 });
 
-    expect(posted).toHaveLength(80);
+    expect(posted).toHaveLength(81);
   });
 
   it('rejects a wrong argument type at compile time', () => {

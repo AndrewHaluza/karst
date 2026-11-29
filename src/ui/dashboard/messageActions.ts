@@ -45,6 +45,8 @@ export interface DashboardActions {
   sandboxStop: () => void | Promise<void>;
   /** Guarded: syncs first and asks before dropping unsynced commits. */
   sandboxRemove: () => void | Promise<void>;
+  /** D830: the one manual exit of an unusable remote placement (the host re-checks the rule). */
+  sandboxForget: () => void | Promise<void>;
   sandboxCarry: () => void | Promise<void>;
   /** Stash the sandbox's uncommitted work, then update it from the host. */
   sandboxStashUpdate: () => void | Promise<void>;
