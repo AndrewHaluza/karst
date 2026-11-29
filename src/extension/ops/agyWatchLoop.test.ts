@@ -1207,13 +1207,15 @@ describe('createAgyWatchLoop', () => {
     terminalLaunchId?: string | null;
     storedLaunchId?: string | null;
     storedSessionId?: string;
+    /** `true` = no conversation DB exists for the worktree yet. */
+    noConversation?: boolean;
   }) {
     dir = mkdtempSync(join(tmpdir(), 'karst-agy-watch-loop-'));
     const worktreePath = join(dir, 'wt');
     mkdirSync(worktreePath, { recursive: true });
     const conversationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const dbPath = fixtureDb(dir, conversationId, worktreePath, false);
-    summaryFixture(dir, conversationId, opts.summary);
+    const dbPath = opts.noConversation ? null : fixtureDb(dir, conversationId, worktreePath, false);
+    if (!opts.noConversation) summaryFixture(dir, conversationId, opts.summary);
     const store = openStore(':memory:');
     const ticketId = Number(
       store.db
@@ -1384,6 +1386,22 @@ describe('createAgyWatchLoop', () => {
     expect(s.deps.debug).toHaveBeenCalledWith(
       `[agy] ticket ${s.ticketId}: re-attach of launch L-1, seeded idle=true from agent_state=none`,
     );
+  });
+
+  it('a re-attach launch with no conversation yet is not seeded and dispatches nothing', () => {
+    const s = reattachSetup({
+      agentState: 'running',
+      summary: 'CASCADE_RUN_STATUS_IDLE',
+      noConversation: true,
+    });
+
+    expect(() => s.sweep()).not.toThrow();
+
+    expect(s.deps.notifyHook).not.toHaveBeenCalled();
+    expect(s.deps.agyWatchStates.has(s.ticketId)).toBe(false);
+    expect(
+      s.deps.debug.mock.calls.filter((c) => String(c[0]).includes('re-attach of launch')),
+    ).toHaveLength(0);
   });
 
   it('a ticket that already has a watch state is not seeded again', () => {
