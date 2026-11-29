@@ -21,9 +21,9 @@ import { SETUP_EDIT_TOOLS, findEditTool } from '../setupEdit/tools.js';
  *
  *  - `test` — the development-only driver can set stages and merge PRs. It is
  *    deliberately not an agent verb (see the guide); the CLI keeps it for
- *    scripts, the MCP surface drops it. This is the ONLY exclusion: every other
- *    registry command (including the host-invoked `graph`/`node`) becomes a tool,
- *    so the tool list is the registry minus `test`.
+ *    scripts, the MCP surface drops it. Every registry command except the three
+ *    verbs of `MCP_EXCLUDED_COMMANDS` (including the host-invoked `graph`/`node`)
+ *    becomes a tool.
  *  - `close` / `reopen` — human-only assertions that a ticket was resolved
  *    outside karst (`@arch:STAGEMACH`); an agent must never close its own or
  *    another ticket, so they are CLI-only (and refuse inside an agent session).

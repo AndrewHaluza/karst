@@ -70,8 +70,10 @@ export interface MessageDelivery {
  * fix), and a route cached at send time would push into the dead core.
  *
  * - `hook-block` — the core's Stop hook replies with a block + the pointer
- *   (claude, and codex once the Stop-block spike passes). The endpoint builds
- *   the reply; the bridge prints it to stdout.
+ *   (claude and codex; codex uses this route because `CODEX_STOP_BLOCK_SUPPORTED`
+ *   in `extension/ops/mailDeliveryWiring.ts` is true, and `messageRouteFor`
+ *   falls back to `typed` when it is false). The endpoint builds the reply; the
+ *   bridge prints it to stdout.
  * - `plugin-idle` — the core's plugin reads the reply body on its turn-end
  *   event and pushes the pointer through its SDK (opencode v1, session.idle).
  * - `typed` — the #56 typed nudge into the live terminal (opencode2, agy, and
