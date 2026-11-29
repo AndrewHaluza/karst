@@ -1,8 +1,9 @@
 import type { RemoteDef } from '../../manifest/types.js';
 import type { GateOutputChunk, GateProcessRunner, ProcessOutcome, RunProcessOptions } from '../../workflow/gates/run.js';
 import { DOCKER_BIN } from '../docker/dockerPreflight.js';
+import { headlessExecRunId } from '../docker/dockerRunArgs.js';
 import { dockerRemoteCommand } from './sshDockerProcess.js';
-import { assertRunId, readExitScript, verdictFromExitFile, verdictFromStderr } from './sshGateScript.js';
+import { assertRunId, GATE_RUN_ID_RE, readExitScript, verdictFromExitFile, verdictFromStderr } from './sshGateScript.js';
 import type { SshGateRegistry } from './sshGateRegistry.js';
 import { dropKillPending, hasKillPending, readSshPending } from './sshPending.js';
 import { sshArgv, type SshProcess } from './sshProcess.js';
@@ -230,7 +231,12 @@ export function sshDockerGateProcess(ctx: SshDockerGateContext): GateProcessRunn
         callerOutput?.(chunk);
       },
     };
-    if (ctx.registry !== undefined && ctx.registryKey !== undefined) ctx.registry.add(ctx.registryKey, runId);
+    // The retry skips a pid file by its id: that is the id `headlessExecArgs` recorded
+    // (minted by the docker runner), not this gate's own exit-file id. Register both;
+    // an id the retry script would refuse (not hex) is left out, so the retry never throws.
+    const pidId = headlessExecRunId(args);
+    const live = pidId !== undefined && GATE_RUN_ID_RE.test(pidId) ? [runId, pidId] : [runId];
+    if (ctx.registry !== undefined && ctx.registryKey !== undefined) for (const id of live) ctx.registry.add(ctx.registryKey, id);
     try {
       const outcome = await ctx.gateProcess(ctx.sshBin, sshArgv(ctx.remote, ctx.controlDir, script), ctx.hostWorktreePath, opts);
       // A timeout or an abort already killed the in-container process through
@@ -249,7 +255,7 @@ export function sshDockerGateProcess(ctx: SshDockerGateContext): GateProcessRunn
       }
       return { ...outcome, exitCode: verdict.code };
     } finally {
-      if (ctx.registry !== undefined && ctx.registryKey !== undefined) ctx.registry.remove(ctx.registryKey, runId);
+      if (ctx.registry !== undefined && ctx.registryKey !== undefined) for (const id of live) ctx.registry.remove(ctx.registryKey, id);
     }
   };
 }

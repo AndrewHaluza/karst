@@ -9,6 +9,7 @@ import {
   gateRunArgs,
   HARDENING,
   headlessExecArgs,
+  headlessExecRunId,
   headlessKillArgs,
   withoutHostAccountDirs,
   interactiveRunArgs,
@@ -153,6 +154,20 @@ describe('headless exec', () => {
   });
   it('kills by the recorded pid', () => {
     expect(headlessKillArgs('c', 'r1')).toEqual(['exec', 'c', 'sh', '-c', 'f="/tmp/karst-run-$1.pid"; [ -f "$f" ] && kill -KILL "$(cat "$f")" 2>/dev/null; rm -f "$f"', 'karst-kill', 'r1']);
+  });
+  it('reads the pid-file run id back from headless exec argv, and nothing from any other argv', () => {
+    const args = headlessExecArgs('c', 'r1', 'npm', ['test'], { A: '1' }, '/ws/env/docker.env');
+    expect(headlessExecRunId(args)).toBe('r1');
+    expect(headlessExecRunId(['exec', 'c', 'sh', '-c', 'npm test'])).toBeUndefined();
+    expect(headlessExecRunId(gateRunArgs(names, undefined, 'g', 'npm', ['test'], {}))).toBeUndefined();
+    const pid = args.indexOf('karst-run');
+    const at = (i: number, v: string): string[] => args.map((a, j) => (j === i ? v : a));
+    expect(headlessExecRunId(at(pid, 'karst-kill'))).toBeUndefined();
+    expect(headlessExecRunId(at(pid - 2, '-x'))).toBeUndefined();
+    expect(headlessExecRunId(at(pid + 1, '../x'))).toBeUndefined();
+    expect(headlessExecRunId(args.slice(0, pid + 1))).toBeUndefined();
+    expect(headlessExecRunId(args.slice(pid - 1))).toBeUndefined();
+    expect(headlessExecRunId(args.slice(pid - 2))).toBe('r1');
   });
   it('refuses an unsafe run id', () => {
     expect(() => headlessExecArgs('c', '../x', 'a', [])).toThrow(/unsafe run id/);

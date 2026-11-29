@@ -29,7 +29,7 @@ import { allowBaselineHostPorts, baselineHostPorts, ticketBaselineKeys } from '.
 import { resetSandboxServices, reverifySandboxServices, stopAllTicketServers, type ReverifyResult } from '../../agent/sandboxServices.js';
 import { createUserUatGate } from '../../agent/userUatGate.js';
 import { unitByKey } from '../../manifest/runnable.js';
-import type { SandboxProbe, SessionRunner } from '../../agent/sessionRunner.js';
+import type { RemoteStopResult, SandboxProbe, SessionRunner } from '../../agent/sessionRunner.js';
 import type { SandboxServiceContext } from '../../runtime/startService.js';
 import { runProcess, type GateProcessRunner } from '../../workflow/gates/run.js';
 import { isServing } from '../../runtime/health.js';
@@ -305,6 +305,19 @@ export function ticketKillContextOf(deps: TicketSandboxDeps, ticketId: number): 
   const backend = placement?.backend ?? ticketBackendSetting(backendForCore(deps.backends(), core), deps.ticketOverride?.(ticketId)) ?? 'host';
   if (isSshBackend(backend)) return sshDockerKillContextFor(deps.sshRunner, sshOverridePlacement(deps, ticketId, core, backend));
   return backend === 'docker' ? () => dockerKillContext(deps.dockerProc) : undefined;
+}
+
+/**
+ * D830, part A: the intended-close stop of an ADOPTED (revived) session. A reload
+ * re-adopts the terminal with no launch, so the launch's close hook is gone; this
+ * gives the same stop from the recorded ssh placement. Only a recorded ssh
+ * placement has one: the runner checks trust first and records a pendingStop.
+ */
+export function ticketRemoteStopOf(deps: TicketSandboxDeps, ticketId: number): (() => Promise<RemoteStopResult>) | undefined {
+  const placement = deps.placementOf?.(ticketId) ?? null;
+  if (placement?.backend !== 'ssh') return undefined;
+  const { runner } = sshTicketSandbox(deps, ticketId, placement);
+  return runner.stopRemoteSession?.bind(runner);
 }
 
 /**
@@ -625,6 +638,8 @@ export function createTicketSandboxBindings(input: TicketSandboxBindingsInput) {
       },
     },
     gateProcessFor: (ticketId: number) => ticketGateProcess(deps, ticketId, { slotted: true }),
+    /** D830: the remote stop an adopted ssh session runs on an intended close (`SessionManager.setAdoptedRemoteStop`). */
+    remoteStopOf: (ticketId: number) => ticketRemoteStopOf(deps, ticketId),
     /** arch:AC-36: run the repos' `sandbox.setup` inside the sandbox; refused = a reason, notified once. Host ticket / no notify seam = ok. */
     provision: async (ticketId: number, opts: { readonly signal?: AbortSignal; readonly background?: boolean } = {}) => {
       // `ticketGateProcess` falls back to the HOST runner without a sandbox: never run a setup there.

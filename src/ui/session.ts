@@ -17,7 +17,7 @@ import { submitDelayFor } from '../agent/registry.js';
 import { NudgeQueue, type NudgeHooks } from './nudgeQueue.js';
 import { formatId } from '../model/entityId.js';
 import type { DeliveryChannel } from '../workflow/messageDelivery.js';
-import { HOST_SESSION_RUNNER, type SessionRunner } from '../agent/sessionRunner.js';
+import { HOST_SESSION_RUNNER, type RemoteStopResult, type SessionRunner } from '../agent/sessionRunner.js';
 import { captureFilesFor, readLaunchFailure, wrapWithStderrCapture } from '../agent/launchCapture.js';
 import { ensureBridgeDir, sandboxHookChannel, type BridgePaths } from '../agent/bridge/bridgeDir.js';
 import { sshCloseStopsAgent } from '../agent/ssh/sshCloseStop.js';
@@ -521,6 +521,50 @@ export class SessionManager {
     return true;
   }
 
+  /** D830: where an ADOPTED session gets its remote stop (a reload loses the launch's runner). */
+  private adoptedRemoteStop?: (ticketId: number) => (() => Promise<RemoteStopResult>) | undefined;
+  private adoptedRemoteDebug?: (message: string) => void;
+
+  /**
+   * Bind the remote stop of an adopted (revived) session (D830): a reload re-adopts
+   * the terminal with no launch, and an intended close must still stop the remote agent.
+   */
+  setAdoptedRemoteStop(
+    stopFor: (ticketId: number) => (() => Promise<RemoteStopResult>) | undefined,
+    debug?: (message: string) => void,
+  ): void {
+    this.adoptedRemoteStop = stopFor;
+    this.adoptedRemoteDebug = debug;
+  }
+
+  /** D830: an INTENDED close stops the remote agent; any other close keeps it (and an unknown one says so). */
+  private addRemoteStopHook(ticketId: number, stopRemote: () => Promise<RemoteStopResult>, debug?: (message: string) => void): void {
+    this.addCloseHook(ticketId, (info) => {
+      if (!sshCloseStopsAgent(info)) {
+        if (info.reason === 'unknown') {
+          this.warn(`[ssh] ticket ${ticketId} closed for an unknown reason; the remote agent keeps running`);
+        }
+        return;
+      }
+      void stopRemote().then(
+        (result) => debug?.(`[ssh] ticket ${ticketId}: remote stop on close: ${result}`),
+        (err: unknown) => this.warn(`[ssh] ticket ${ticketId}: remote stop on close failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+    });
+  }
+
+  /** The adopted session's remote stop, when its ticket has one; a failed lookup is a WARN, never a failed adoption. */
+  private hookAdoptedRemoteStop(ticketId: number): void {
+    let stop: (() => Promise<RemoteStopResult>) | undefined;
+    try {
+      stop = this.adoptedRemoteStop?.(ticketId);
+    } catch (err) {
+      this.warn(`[ssh] ticket ${ticketId}: no remote stop for the adopted session: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    if (stop !== undefined) this.addRemoteStopHook(ticketId, stop, this.adoptedRemoteDebug);
+  }
+
   /** Run this terminal's hooks once, in order; a failure is a WARN, never a stop. */
   private runCloseHooks(terminal: SessionTerminal, info: SessionCloseInfo): void {
     const hooks = this.closeHooksByTerminal.get(terminal);
@@ -860,20 +904,7 @@ export class SessionManager {
     // checks trust first (zero ssh for an unconfirmed remote). Fire and forget:
     // the result is logged and a failure is recorded for the next launch.
     const stopRemote = runner.stopRemoteSession?.bind(runner);
-    if (stopRemote !== undefined) {
-      this.addCloseHook(ticketId, (info) => {
-        if (!sshCloseStopsAgent(info)) {
-          if (info.reason === 'unknown') {
-            this.warn(`[ssh] ticket ${ticketId} closed for an unknown reason; the remote agent keeps running`);
-          }
-          return;
-        }
-        void stopRemote().then(
-          (result) => options.debug?.(`[ssh] ticket ${ticketId}: remote stop on close: ${result}`),
-          (err: unknown) => this.warn(`[ssh] ticket ${ticketId}: remote stop on close failed: ${err instanceof Error ? err.message : String(err)}`),
-        );
-      });
-    }
+    if (stopRemote !== undefined) this.addRemoteStopHook(ticketId, stopRemote, options.debug);
     if (options.reveal !== false) terminal.show();
   }
 
@@ -936,6 +967,7 @@ export class SessionManager {
     const disposition = classify(ticketId);
     if (disposition === 'ignore') return { kind: 'ignored' };
     this.trackTerminal(ticketId, terminal, launchId, undefined, false, {}, session.identity, session.mcp);
+    this.hookAdoptedRemoteStop(ticketId);
     this.onDidAdoptTerminal?.(ticketId, launchId);
     return { kind: 'adopted', disposition };
   }
@@ -963,6 +995,7 @@ export class SessionManager {
         session.identity,
         session.mcp,
       );
+      this.hookAdoptedRemoteStop(ticketId);
       this.onDidAdoptTerminal?.(ticketId, session.launchId);
       return this.terminals.get(ticketId);
     }

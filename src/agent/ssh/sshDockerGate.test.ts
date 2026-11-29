@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RemoteDef } from '../../manifest/types.js';
 import type { GateProcessRunner, ProcessOutcome } from '../../workflow/gates/run.js';
+import { headlessExecArgs } from '../docker/dockerRunArgs.js';
 import { fakeSshProcess } from './fakeSshProcess.js';
 import { sshDockerGateProcess, sshDockerGateScript } from './sshDockerGate.js';
 import { createSshGateRegistry, sshGateKey } from './sshGateRegistry.js';
@@ -224,6 +225,43 @@ describe('sshDockerGateProcess: kill-pending retry (D830, part C)', () => {
     expect(retry).toContain('set --');
     expect(retry).toContain(RUN_ID);
     expect(retry).toContain(`[ "$skip" = 1 ] && continue`);
+  });
+
+  it('a running docker exec gate keeps its pid-file run id live, so the other lane retry never kills it', async () => {
+    const dir = pendingDir();
+    const registry = createSshGateRegistry();
+    const PID_ID = 'abcdef99';
+    let release!: () => void;
+    let started!: () => void;
+    const running = new Promise<void>((r) => { started = r; });
+    const gateProcess: GateProcessRunner = async () => {
+      started();
+      await new Promise<void>((r) => { release = r; });
+      return { kind: 'completed', exitCode: 0, output: '' };
+    };
+    const ssh = fakeSshProcess({ [RETRY]: { code: 0 }, [EXIT_READ]: { stdout: `${RUN_ID}:0\n` } });
+    const laneA = makeGate(ssh, { gateProcess, registry, registryKey: KEY })('docker', headlessExecArgs(CONTAINER, PID_ID, 'npm', ['test']), '/wt');
+    await running;
+    expect([...registry.live(KEY)].sort()).toEqual([RUN_ID, PID_ID].sort());
+    await addKillPending(dir, KEY);
+    await makeGate(ssh, { pendingDir: dir, container: CONTAINER, registry, registryKey: KEY, newRunId: () => 'b0b0b0b1' })('docker', DOCKER_EXEC, '/wt');
+    const retry = ssh.calls.map((c) => scriptOf(c.args)).find((s) => s.includes(`# ${RETRY}`))!;
+    expect(retry).toContain(PID_ID);
+    release();
+    await expect(laneA).resolves.toMatchObject({ kind: 'completed', exitCode: 0 });
+    expect([...registry.live(KEY)]).toEqual([]);
+  });
+
+  it('a pid-file run id the retry would refuse (not hex) is not registered; only the gate run id is', async () => {
+    const registry = createSshGateRegistry();
+    const seen: string[][] = [];
+    const gateProcess: GateProcessRunner = async () => {
+      seen.push([...registry.live(KEY)]);
+      return { kind: 'completed', exitCode: 0, output: '' };
+    };
+    const ssh = fakeSshProcess({ [EXIT_READ]: { stdout: `${RUN_ID}:0\n` } });
+    await makeGate(ssh, { gateProcess, registry, registryKey: KEY })('docker', headlessExecArgs(CONTAINER, 'r1', 'npm', ['test']), '/wt');
+    expect(seen).toEqual([[RUN_ID]]);
   });
 
   it('a retry that cannot kill refuses the gate: earlier gate may still run, nothing starts', async () => {
