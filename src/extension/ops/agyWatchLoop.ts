@@ -16,7 +16,7 @@ import {
 import { agyUsageTick, type AgyConversationUsage, type AgyUsageState } from '../../agent/agyUsageWatch.js';
 import { dispatchHook, type HookPayload } from '../../hooks/dispatch.js';
 import { listWorktreesByTicket } from '../../store/dashboard.js';
-import { getTicket } from '../../store/tickets.js';
+import { getSessionLaunchId, getTicket } from '../../store/tickets.js';
 
 /** How often the Agy conversation watch re-sweeps live terminals. */
 export const AGY_WATCH_INTERVAL_MS = 10_000;
@@ -69,6 +69,37 @@ export interface AgyWatchLoopDeps {
 export interface AgyWatchLoop {
   /** Run one sweep now. Re-entrancy-safe: a call while one is in flight is a no-op. */
   run(): void;
+}
+
+/**
+ * The seed for a RE-ATTACH, or null when this first observation is a new launch.
+ *
+ * A window reload rebuilds `agyWatchStates` from empty, so the first sweep after
+ * it cannot tell the conversation karst already confirmed from a fresh one: it
+ * posts `SessionStart` (which sets `agent_state = 'running'`) and baselines
+ * `idle` on it, so no running→idle edge ever comes and autopilot is blocked by a
+ * stale `running`. A first observation whose launch id AND conversation id both
+ * equal the ticket's stored `session_launch_id`/`session_id` is that re-attach:
+ * the seed keeps the stored state, so `agyWatchTick` (unchanged) reads the real
+ * running→idle edge and sends no `SessionStart`. A `--conversation` resume
+ * reuses the conversation id but always carries a NEW launch id, so it stays on
+ * today's path and its `SessionStart` still confirms the launch intent (D382).
+ * A legacy row with no stored launch id also keeps today's path.
+ */
+function agyReattachSeed(
+  deps: AgyWatchLoopDeps,
+  named: AgyTerminalNamed,
+  snapshot: AgyConversationSnapshot,
+): AgyWatchState | null {
+  if (named.launchId === undefined) return null;
+  if (getSessionLaunchId(deps.store, named.ticketId) !== named.launchId) return null;
+  const ticket = getTicket(deps.store, named.ticketId);
+  if (snapshot.conversationId !== ticket.sessionId) return null;
+  const idle = ticket.agentState === 'running' ? false : true;
+  deps.debug(
+    `[agy] ticket ${named.ticketId}: re-attach of launch ${named.launchId}, seeded idle=${idle} from agent_state=${ticket.agentState ?? 'none'}`,
+  );
+  return { dbPath: snapshot.dbPath, started: true, awaiting: false, idle };
 }
 
 /**
@@ -249,8 +280,19 @@ export function createAgyWatchLoop(deps: AgyWatchLoopDeps): AgyWatchLoop {
             deps.logError(`karst: agy provider-error report failed for ticket ${named.ticketId}`, error);
           }
         }
+        const existing = deps.agyWatchStates.get(named.ticketId);
+        const seed =
+          existing === undefined && snapshot !== null
+            ? agyReattachSeed(deps, named, snapshot)
+            : null;
+        // The seed is stored BEFORE the tick: the loop stores the state only when
+        // events came out, so a re-attach that emits nothing (a stored idle or
+        // waiting state) would otherwise lose the seed and re-run the re-attach
+        // branch — and keep the typed-pointer gate held — on every sweep.
+        if (seed !== null) deps.agyWatchStates.set(named.ticketId, seed);
         const state =
-          deps.agyWatchStates.get(named.ticketId) ?? {
+          seed ??
+          existing ?? {
             dbPath: null,
             started: false,
             awaiting: false,

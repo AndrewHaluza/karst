@@ -146,6 +146,24 @@ export type AutopilotResult =
 
 const LOG = '[ship] autopilot';
 
+/**
+ * The busy line last logged per ticket key. A busy tick repeats on every sweep,
+ * so the line is written once per change of busy reason, not once per tick.
+ */
+const lastBusyReason = new Map<string, string>();
+
+/** Test seam: forget the busy reasons logged so far. */
+export function resetBusyReasonLog(): void {
+  lastBusyReason.clear();
+}
+
+/** Write this ticket's busy line once, unless it is the last one logged for it. */
+function logBusyReason(d: Pick<AutopilotDeps, 'key' | 'debug'>, line: string): void {
+  if (lastBusyReason.get(d.key) === line) return;
+  lastBusyReason.set(d.key, line);
+  d.debug(line);
+}
+
 const GRAPH_REASON = 'auto-fix not run: graph ticket';
 const UNKNOWN_PLACEMENT_REASON = 'auto-fix not run: placement unknown';
 export const NO_CHANGE_BASE_MOVED_REASON = 'auto-fix stopped: base-moved round made no change';
@@ -326,7 +344,12 @@ export async function autopilotTick(d: AutopilotDeps): Promise<AutopilotResult> 
     d.debug(`${LOG} ticket ${d.key}: no round, the host drains for a reload`);
     return { kind: 'busy' };
   }
-  if (d.sessionRunning() || ticket.agentState === 'running') return { kind: 'busy' };
+  if (d.sessionRunning() || ticket.agentState === 'running') {
+    logBusyReason(d, `${LOG} ticket ${d.key}: no round, the agent session runs`);
+    return { kind: 'busy' };
+  }
+  // This ticket passed the agent-session guard: the next busy tick logs again.
+  lastBusyReason.delete(d.key);
   if (failedShip) return guardedRound(d, () => shipRetryStep(d, cfg));
   if (blockKind === 'base-moved-failed') return guardedRound(d, () => runBaseMovedRound(d, cfg));
   // The merge check stays 'conflicted' (and the CI rollup stays on the old head) until the resolved merge is pushed and
