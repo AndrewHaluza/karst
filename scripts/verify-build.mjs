@@ -29,6 +29,9 @@ const REQUIRED_ARTIFACTS = [
   'dist/workflow/uat/harnessRunner.mjs',
   // The direct-run recorder: directRunRecorderPath() joins RUNTIME_ASSETS_ROOT with this path.
   'dist/workflow/uat/directRunRecorder.mjs',
+  // The bundled skill packs' SKILL.md (`src/skillPacks/packs/<id>/SKILL.md`,
+  // read through RUNTIME_ASSETS_ROOT; copy-assets mirrors it to dist/skill-packs/).
+  'dist/skill-packs/karst-browser/SKILL.md',
 ];
 
 // NDL-126 §7 budget: React 19 production + ReactDOM is ~190 KB min, so a
