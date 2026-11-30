@@ -134,7 +134,7 @@ describe('Agents page — tabs and location', () => {
   it('renders a tablist with Roles and Agent profiles (n), arrow keys switch, the hash follows', () => {
     mount();
     const tabs = screen.getAllByRole('tab');
-    expect(tabs.map((t) => t.textContent)).toEqual(['Roles', 'Agent profiles (10)', 'Accounts', 'Sandbox', 'Channels']);
+    expect(tabs.map((t) => t.textContent)).toEqual(['Roles', 'Agent profiles (10)', 'Accounts', 'Sandbox', 'Channels', 'Skills']);
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
     fireEvent.keyDown(tabs[0]!, { key: 'ArrowRight' });
     expect(screen.getAllByRole('tab')[1]!.getAttribute('aria-selected')).toBe('true');
@@ -187,9 +187,9 @@ describe('Agents page — tabs and location', () => {
     mount();
     const tabs = (): HTMLElement[] => screen.getAllByRole('tab');
     fireEvent.keyDown(tabs()[0]!, { key: 'End' });
-    expect(tabs()[4]!.getAttribute('aria-selected')).toBe('true');
-    expect(window.location.hash).toBe('#agents/channels');
-    fireEvent.keyDown(tabs()[4]!, { key: 'Home' });
+    expect(tabs()[5]!.getAttribute('aria-selected')).toBe('true');
+    expect(window.location.hash).toBe('#agents/skills');
+    fireEvent.keyDown(tabs()[5]!, { key: 'Home' });
     expect(tabs()[0]!.getAttribute('aria-selected')).toBe('true');
     expect(window.location.hash).toBe('#agents/roles');
   });

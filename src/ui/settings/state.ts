@@ -1,6 +1,7 @@
 import { buildBuiltInPrompts, type BuiltInPrompts } from './builtInPrompts.js';
 import { buildChannelMap, type ChannelMapView } from './channelMap.js';
-import type { AgentProvider, ApproachDef, Manifest, OutputDef } from '../../manifest/types.js';
+import type { AgentProvider, ApproachDef, Manifest, OutputDef, SkillPackRole } from '../../manifest/types.js';
+import { BUNDLED_SKILL_PACKS } from '../../skillPacks/registry.js';
 import { IMPLEMENTED_PROVIDERS } from '../../agent/provider.js';
 import { pendingOutputViews, type PendingOutputsView } from '../../approaches/pendingOutputs.js';
 import type { BackendStatus, SshBackendStatus } from '../../agent/effectiveBackend.js';
@@ -33,6 +34,21 @@ export interface SettingsAgentRow {
   approachId?: string;
   enabled: boolean;
   body: string | null;
+}
+
+/**
+ * One bundled skill pack as the Agents › Skills tab renders it (T1430, D844).
+ * The registry's `SkillPack` carries functions (`skillMd`, `server`,
+ * `available`), so it cannot cross the webview boundary; this is the serializable
+ * projection. `available` is the host's answer from `available()` for THIS
+ * machine — a tab on another machine may show the same manifest as available.
+ */
+export interface SkillPackView {
+  readonly id: string;
+  readonly label: string;
+  readonly description: string;
+  readonly roles: readonly SkillPackRole[];
+  readonly available: { readonly ok: true } | { readonly ok: false; readonly reason: string };
 }
 
 /**
@@ -127,6 +143,13 @@ export interface SettingsState {
    * from the real adapters and delivery sources, so the webview derives nothing.
    */
   readonly channels: ChannelMapView;
+  /**
+   * Settings › Agents › Skills (T1430, D844): one view per bundled skill pack,
+   * built from `BUNDLED_SKILL_PACKS` with `available()` asked once per build.
+   * Absent in a hand-written fixture (tests/visual/corpora.ts MINIMAL_SETTINGS);
+   * the tab reads a missing value as an empty list.
+   */
+  readonly skillPacks: readonly SkillPackView[];
 }
 
 /** Host-probed readiness of the sandbox backends, shown next to the Agents backend selector (arch:AC-32). */
@@ -183,5 +206,12 @@ export function buildSettingsState(
     packagedApproaches,
     pendingOutputs: pendingOutputViews(pendingOutputs),
     channels: buildChannelMap(IMPLEMENTED_PROVIDERS),
+    skillPacks: BUNDLED_SKILL_PACKS.map((pack) => ({
+      id: pack.id,
+      label: pack.label,
+      description: pack.description,
+      roles: [...pack.roles],
+      available: pack.available(),
+    })),
   };
 }

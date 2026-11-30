@@ -62,3 +62,15 @@ describe('agentsRoute channels', () => {
     });
   });
 });
+
+describe('agentsRoute skills', () => {
+  it('round-trips #agents/skills (T1430)', () => {
+    expect(parseAgentsHash('#agents/skills')).toEqual({ tab: 'skills' });
+    expect(formatAgentsHash({ tab: 'skills' })).toBe('#agents/skills');
+    expect(parseAgentsHash(formatAgentsHash({ tab: 'skills' }))).toEqual({ tab: 'skills' });
+  });
+
+  it('ignores a selection on the Skills tab', () => {
+    expect(parseAgentsHash('#agents/skills/extra')).toEqual({ tab: 'skills' });
+  });
+});

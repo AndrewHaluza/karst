@@ -133,6 +133,10 @@ function realisticState(m: Manifest, installedIds: readonly string[] = ['tdd']):
       [{ id: 'tdd', label: 'TDD', recommended: true }],
       { claude: ['claude-sonnet-5-5'] },
     ),
+    // T1430: buildSettingsState probes this machine (karst-browser looks for Chrome), so the
+    // fixture pins the pack list. Empty keeps the "No skill packs" state covered; the
+    // Skills variants in variants/settings.ts set their own packs.
+    skillPacks: [],
     currentSection: 'general' as const,
   };
 }
@@ -264,5 +268,6 @@ export const EMPTY_SETTINGS = {
     [],
     {},
   ),
+  skillPacks: [],
   currentSection: 'general',
 };
