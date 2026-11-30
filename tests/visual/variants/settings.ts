@@ -183,10 +183,10 @@ const channelsNarrowVariants = (): Variant[] =>
 
 /**
  * T1430 (D844, @ui:UI-R57): the Skills tab. The route variant is the realistic
- * state, whose `BUNDLED_SKILL_PACKS` projection is empty — the "No skill packs"
- * state at every settings width. The available and unavailable rows and the
- * narrow/tight stacking are dark-only shots (`skipLayout`: the route owns the
- * layout run).
+ * state, which pins `skillPacks` to an empty list (the real projection probes the
+ * machine for Chrome) — the "No skill packs" state at every settings width.
+ * The available and unavailable rows and the narrow/tight stacking are dark-only
+ * shots (`skipLayout`: the route owns the layout run).
  */
 const BROWSER_PACK: SkillPackView = {
   id: 'karst-browser',
