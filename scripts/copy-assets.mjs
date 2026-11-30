@@ -111,6 +111,21 @@ function copyTree(fromDir, toDir) {
 const packageRel = join('.agents', 'skills', 'karst-graph-engineering');
 copyTree(join(root, packageRel), join(root, 'dist', packageRel));
 
+// Bundled skill packs (`src/skillPacks/packs/<id>/SKILL.md`, read at runtime
+// through `RUNTIME_ASSETS_ROOT`). Authored under `src/skillPacks/packs/`, never
+// `.agents/skills/karst-*` — that is where adapters GENERATE `karst-<id>`
+// folders in a worktree, so a source file there would collide. Shipped flat
+// under `dist/skill-packs/<id>/SKILL.md`, the second candidate
+// `readPackSkillMd` tries (`src/skillPacks/packs/browser.ts`). Only the pack
+// DIRECTORIES ship: the `.ts` modules and tests beside them are code, not
+// runtime assets, and must never land in the VSIX.
+const skillPacksSource = join(root, 'src', 'skillPacks', 'packs');
+for (const entry of readdirSync(skillPacksSource)) {
+  const from = join(skillPacksSource, entry);
+  if (!statSync(from).isDirectory()) continue;
+  copyTree(from, join(root, 'dist', 'skill-packs', entry));
+}
+
 // Vendored webview libraries (xterm.js): npm devDependencies are build-time
 // asset SOURCES only — the extension never requires them at runtime. The
 // runtime reads dist/vendor/xterm/* (inlined into the dashboard webview by

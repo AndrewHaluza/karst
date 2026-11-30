@@ -28,8 +28,14 @@ const manifestWith = (
 const ctx = { headless: false };
 
 describe('BUNDLED_SKILL_PACKS', () => {
-  it('ships no pack in this ticket, so nothing changes for a user', () => {
-    expect(BUNDLED_SKILL_PACKS).toEqual([]);
+  it('ships the karst-browser pack, and nothing else yet', () => {
+    expect(BUNDLED_SKILL_PACKS.map((pack) => pack.id)).toEqual(['karst-browser']);
+  });
+
+  it('grants no pack a role by default — the manifest has to ask', () => {
+    const manifest = resolveSkillPacks(undefined, 'uatTester', ctx);
+    expect(manifest).toEqual({ active: [], skipped: [] });
+    expect(resolveSkillPacks({}, 'implementation', ctx)).toEqual({ active: [], skipped: [] });
   });
 });
 
