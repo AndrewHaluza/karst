@@ -13,7 +13,7 @@
  * `skillPacks` key at all, and `mergeSection` treats an absent field as cleared.
  */
 import type { Manifest, SkillPackRole } from '../../../../manifest/types.js';
-import { SKILL_PACK_ROLES } from '../../../../skillPacks/registry.js';
+import { SKILL_PACK_ROLES } from '../../../../skillPacks/roles.js';
 
 /** The roles the manifest grants this pack, in the canonical role order. */
 export function skillPackRoles(manifest: Manifest, packId: string): readonly SkillPackRole[] {

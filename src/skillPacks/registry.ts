@@ -15,7 +15,7 @@ import type { Manifest, SkillPackRole } from '../manifest/types.js';
 import { BROWSER_PACK } from './packs/browser.js';
 
 /** The roles a pack may be granted to. The manifest validator names this list. */
-export const SKILL_PACK_ROLES: readonly SkillPackRole[] = ['implementation', 'uatTester'];
+export { SKILL_PACK_ROLES } from './roles.js';
 
 /**
  * A pack id is also its MCP server name: `karst-<slug>`. The grammar excludes
